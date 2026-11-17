@@ -585,60 +585,66 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn probe_preserves_first_frame_and_partial_next_frame_without_reopening() {
-        let codec = SimpleFrameCodec::new(4096);
-        let mut first = BytesMut::new();
-        let mut second = BytesMut::new();
-        for (id, buf) in [(1, &mut first), (2, &mut second)] {
-            codec
-                .encode(
-                    &Frame {
-                        request_id: id,
-                        kind: 0x34,
-                        payload: b"sid=0,value=12.5".to_vec(),
-                    },
-                    buf,
+    #[test]
+    fn probe_preserves_first_frame_and_partial_next_frame_without_reopening() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let codec = SimpleFrameCodec::new(4096);
+                let mut first = BytesMut::new();
+                let mut second = BytesMut::new();
+                for (id, buf) in [(1, &mut first), (2, &mut second)] {
+                    codec
+                        .encode(
+                            &Frame {
+                                request_id: id,
+                                kind: 0x34,
+                                payload: b"sid=0,value=12.5".to_vec(),
+                            },
+                            buf,
+                        )
+                        .unwrap();
+                }
+                first.extend_from_slice(&second[..5]);
+                let expected = first.clone();
+                let mut transport = ProbeTransport {
+                    chunks: [b"noise".to_vec(), first.to_vec(), second[5..].to_vec()].into(),
+                    connected: false,
+                    closes: 0,
+                };
+                transport.connect().await.unwrap();
+                let initial = probe_connected_serial(&mut transport, SerialIngressMode::Legacy)
+                    .await
+                    .unwrap();
+                assert!(initial.ends_with(&expected));
+                assert!(transport.connected);
+                let bus = EventBus::new(16);
+                let mut rx = bus.subscribe();
+                tokio::time::timeout(
+                    Duration::from_secs(1),
+                    run_connected_serial_ingress(
+                        "test",
+                        115200,
+                        SerialIngressMode::Legacy,
+                        bus,
+                        &mut transport,
+                        initial,
+                    ),
                 )
-                .unwrap();
-        }
-        first.extend_from_slice(&second[..5]);
-        let expected = first.clone();
-        let mut transport = ProbeTransport {
-            chunks: [b"noise".to_vec(), first.to_vec(), second[5..].to_vec()].into(),
-            connected: false,
-            closes: 0,
-        };
-        transport.connect().await.unwrap();
-        let initial = probe_connected_serial(&mut transport, SerialIngressMode::Legacy)
-            .await
-            .unwrap();
-        assert!(initial.ends_with(&expected));
-        assert!(transport.connected);
-        let bus = EventBus::new(16);
-        let mut rx = bus.subscribe();
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            run_connected_serial_ingress(
-                "test",
-                115200,
-                SerialIngressMode::Legacy,
-                bus,
-                &mut transport,
-                initial,
-            ),
-        )
-        .await
-        .expect("EOF must end ingress");
-        let mut ids = Vec::new();
-        while let Ok(event) = rx.try_recv() {
-            if let AppEvent::Device(DeviceEvent::TelemetrySample { req_id, .. }) = event {
-                ids.push(req_id);
-            }
-        }
-        assert_eq!(ids, [1, 2]);
-        assert_eq!(transport.closes, 1);
-        assert!(!transport.connected);
+                .await
+                .expect("EOF must end ingress");
+                let mut ids = Vec::new();
+                while let Ok(event) = rx.try_recv() {
+                    if let AppEvent::Device(DeviceEvent::TelemetrySample { req_id, .. }) = event {
+                        ids.push(req_id);
+                    }
+                }
+                assert_eq!(ids, [1, 2]);
+                assert_eq!(transport.closes, 1);
+                assert!(!transport.connected);
+            });
     }
 
     #[test]

@@ -432,18 +432,14 @@ mod tests {
             cutoff_hz: 100.0,
         };
         let mut filter = KeyedButterworthFilter::new(config);
-        let mut reference = KeyedButterworthFilter::new(config);
-        assert_eq!(
-            filter.apply(0, 1.0).unwrap(),
-            reference.apply(0, 1.0).unwrap()
-        );
+        filter.apply(0, 1.0).unwrap();
+        let mut reference = ButterworthCascade {
+            sections: filter.filters[&0].sections.clone(),
+        };
         for invalid in [f64::NAN, f64::INFINITY, f64::MAX] {
             assert!(filter.apply(0, invalid).is_err());
         }
-        assert_eq!(
-            filter.apply(0, 2.0).unwrap(),
-            reference.apply(0, 2.0).unwrap()
-        );
+        assert_eq!(filter.apply(0, 2.0).unwrap(), reference.run(2.0));
     }
 
     #[test]
@@ -598,10 +594,18 @@ mod tests {
         let mut filter = KeyedButterworthFilter::new(config);
 
         let a_first = filter.apply("a", 100.0).unwrap();
-        let b_first = filter.apply("b", 100.0).unwrap();
+        let mut reference_a = ButterworthCascade {
+            sections: filter.filters["a"].sections.clone(),
+        };
+        filter.apply("b", 100.0).unwrap();
+        let mut reference_b = ButterworthCascade {
+            sections: filter.filters["b"].sections.clone(),
+        };
         let a_second = filter.apply("a", 100.0).unwrap();
+        let b_second = filter.apply("b", 100.0).unwrap();
 
-        assert_eq!(a_first, b_first);
+        assert_eq!(a_second, reference_a.run(100.0));
+        assert_eq!(b_second, reference_b.run(100.0));
         assert_ne!(a_first, a_second);
     }
 }

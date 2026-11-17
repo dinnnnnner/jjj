@@ -1043,6 +1043,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     async fn socket_delivers_alarm_history_before_snapshot_despite_delayed_forwarding() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let raw = EventBus::new(32);
@@ -1115,6 +1116,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     async fn idle_alarm_snapshots_do_not_count_as_drops_and_new_clients_receive_state() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let bus = EventBus::new(32);
@@ -1160,6 +1162,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     async fn connected_socket_still_counts_real_queue_overflow() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let bus = EventBus::new(8);
@@ -1178,22 +1181,29 @@ mod tests {
         }).await.unwrap();
     }
 
-    #[tokio::test]
-    async fn ui_forwarder_without_subscribers_does_not_report_data_loss() {
-        let bus = EventBus::new(16);
-        let (ui_tx, _) = broadcast::channel(4);
-        let stats = Arc::new(CollectorStats::default());
-        let worker = tokio::spawn(run_ui_forwarder(bus.subscribe(), ui_tx, stats.clone()));
-        bus.publish(AppEvent::System("collector running without UI".into()));
-        drop(bus);
-        tokio::time::timeout(Duration::from_secs(2), worker)
-            .await
+    #[test]
+    fn ui_forwarder_without_subscribers_does_not_report_data_loss() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
             .unwrap()
-            .unwrap();
-        assert_eq!(stats.ui_drop.load(Ordering::Relaxed), 0);
+            .block_on(async {
+                let bus = EventBus::new(16);
+                let (ui_tx, _) = broadcast::channel(4);
+                let stats = Arc::new(CollectorStats::default());
+                let worker = tokio::spawn(run_ui_forwarder(bus.subscribe(), ui_tx, stats.clone()));
+                bus.publish(AppEvent::System("collector running without UI".into()));
+                drop(bus);
+                tokio::time::timeout(Duration::from_secs(2), worker)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stats.ui_drop.load(Ordering::Relaxed), 0);
+            });
     }
 
     #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     async fn control_endpoint_applies_can_thresholds_and_rejects_invalid_changes() {
         let bus = EventBus::new(16);
         let service = AlarmService::new(bus.clone());
@@ -1232,6 +1242,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     async fn oversized_control_request_is_rejected_without_waiting_for_newline() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

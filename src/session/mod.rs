@@ -643,19 +643,31 @@ mod tests {
         drop(retained_handle);
     }
 
-    #[tokio::test]
-    async fn stop_cancels_a_hanging_connect() {
-        assert_unavailable_session_stops(true, false).await;
+    #[test]
+    fn stop_cancels_a_hanging_connect() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(assert_unavailable_session_stops(true, false));
     }
 
-    #[tokio::test]
-    async fn stop_interrupts_reconnect_backoff() {
-        assert_unavailable_session_stops(false, false).await;
+    #[test]
+    fn stop_interrupts_reconnect_backoff() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(assert_unavailable_session_stops(false, false));
     }
 
-    #[tokio::test]
-    async fn dropping_last_handle_cancels_a_hanging_connect() {
-        assert_unavailable_session_stops(true, true).await;
+    #[test]
+    fn dropping_last_handle_cancels_a_hanging_connect() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(assert_unavailable_session_stops(true, true));
     }
 
     struct MockTransport {
@@ -687,76 +699,82 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn idle_timeout_and_duplicate_request_do_not_destroy_an_inflight_command() {
-        tokio::time::timeout(Duration::from_secs(3), async {
-            let (input, incoming) = mpsc::channel(8);
-            let (outgoing, mut output) = mpsc::unbounded_channel();
-            let codec = Arc::new(crate::protocol::SimpleFrameCodec::new(1024));
-            let (handle, session) = DeviceSession::spawn_with_join(
-                "test".into(),
-                Box::new(MockTransport { incoming, outgoing }),
-                codec.clone(),
-                EventBus::new(32),
-                Store::default(),
-                SessionConfig {
-                    enable_heartbeat: false,
-                    reconnect_enabled: false,
-                    ..SessionConfig::default()
-                },
-            );
-            let caller = handle.clone();
-            let original = tokio::spawn(async move {
-                caller
-                    .call(command(11, Duration::from_secs(2), 1, true))
-                    .await
-            });
-            output.recv().await.unwrap();
-            assert!(matches!(
-                handle
-                    .call(command(11, Duration::from_secs(2), 1, true))
-                    .await,
-                Err(SessionError::Busy)
-            ));
-            input
-                .send(Err(
-                    std::io::Error::from(std::io::ErrorKind::TimedOut).into()
-                ))
+    #[test]
+    fn idle_timeout_and_duplicate_request_do_not_destroy_an_inflight_command() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    let (input, incoming) = mpsc::channel(8);
+                    let (outgoing, mut output) = mpsc::unbounded_channel();
+                    let codec = Arc::new(crate::protocol::SimpleFrameCodec::new(1024));
+                    let (handle, session) = DeviceSession::spawn_with_join(
+                        "test".into(),
+                        Box::new(MockTransport { incoming, outgoing }),
+                        codec.clone(),
+                        EventBus::new(32),
+                        Store::default(),
+                        SessionConfig {
+                            enable_heartbeat: false,
+                            reconnect_enabled: false,
+                            ..SessionConfig::default()
+                        },
+                    );
+                    let caller = handle.clone();
+                    let original = tokio::spawn(async move {
+                        caller
+                            .call(command(11, Duration::from_secs(2), 1, true))
+                            .await
+                    });
+                    output.recv().await.unwrap();
+                    assert!(matches!(
+                        handle
+                            .call(command(11, Duration::from_secs(2), 1, true))
+                            .await,
+                        Err(SessionError::Busy)
+                    ));
+                    input
+                        .send(Err(
+                            std::io::Error::from(std::io::ErrorKind::TimedOut).into()
+                        ))
+                        .await
+                        .unwrap();
+                    let mut telemetry = BytesMut::new();
+                    codec
+                        .encode(
+                            &Frame {
+                                request_id: 11,
+                                kind: 0x34,
+                                payload: b"sid=0,value=42".to_vec(),
+                            },
+                            &mut telemetry,
+                        )
+                        .unwrap();
+                    input.send(Ok(telemetry.to_vec())).await.unwrap();
+                    let mut ack = BytesMut::from(&output.recv().await.unwrap()[..]);
+                    assert_eq!(codec.try_decode(&mut ack).unwrap().unwrap().kind, 0x90);
+                    assert!(!original.is_finished());
+                    let mut response = BytesMut::new();
+                    codec
+                        .encode(
+                            &Frame {
+                                request_id: 11,
+                                kind: 0x80,
+                                payload: b"ok".to_vec(),
+                            },
+                            &mut response,
+                        )
+                        .unwrap();
+                    input.send(Ok(response.to_vec())).await.unwrap();
+                    assert_eq!(original.await.unwrap().unwrap().payload, b"ok");
+                    handle.stop().await;
+                    session.await.unwrap();
+                })
                 .await
                 .unwrap();
-            let mut telemetry = BytesMut::new();
-            codec
-                .encode(
-                    &Frame {
-                        request_id: 11,
-                        kind: 0x34,
-                        payload: b"sid=0,value=42".to_vec(),
-                    },
-                    &mut telemetry,
-                )
-                .unwrap();
-            input.send(Ok(telemetry.to_vec())).await.unwrap();
-            let mut ack = BytesMut::from(&output.recv().await.unwrap()[..]);
-            assert_eq!(codec.try_decode(&mut ack).unwrap().unwrap().kind, 0x90);
-            assert!(!original.is_finished());
-            let mut response = BytesMut::new();
-            codec
-                .encode(
-                    &Frame {
-                        request_id: 11,
-                        kind: 0x80,
-                        payload: b"ok".to_vec(),
-                    },
-                    &mut response,
-                )
-                .unwrap();
-            input.send(Ok(response.to_vec())).await.unwrap();
-            assert_eq!(original.await.unwrap().unwrap().payload, b"ok");
-            handle.stop().await;
-            session.await.unwrap();
-        })
-        .await
-        .unwrap();
+            });
     }
 
     fn command(request_id: u64, timeout: Duration, max_attempts: u32, idempotent: bool) -> Command {

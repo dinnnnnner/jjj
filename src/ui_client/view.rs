@@ -231,9 +231,14 @@ impl UiClientApp {
     }
 
     pub(crate) fn sent_status_alarm(&self, alarm_id: &str) -> Option<&AlarmViewItem> {
+        let legacy_id = match alarm_id {
+            "sent_status_angle_t1" | "sent_status_torque_t1" => "sent_status_t1",
+            "sent_status_angle_t2" | "sent_status_torque_t2" => "sent_status_t2",
+            _ => alarm_id,
+        };
         self.active_alarms
             .values()
-            .filter(|item| item.event.alarm_id == alarm_id)
+            .filter(|item| item.event.alarm_id == alarm_id || item.event.alarm_id == legacy_id)
             .min_by(|left, right| left.event.device_id.cmp(&right.event.device_id))
     }
 
@@ -242,14 +247,18 @@ impl UiClientApp {
             return;
         }
         egui::Window::new("CAN SENT 状态")
+            // Keep status alarms visible above movable signal/settings windows.
+            .order(egui::Order::Foreground)
             .resizable(false)
             .collapsible(false)
             .default_pos(egui::pos2(940.0, 40.0))
-            .fixed_size(egui::vec2(280.0, 90.0))
+            .fixed_size(egui::vec2(280.0, 140.0))
             .show(ctx, |ui| {
                 for (label, alarm_id) in [
-                    ("T1 状态", "sent_status_t1"),
-                    ("T2 状态", "sent_status_t2"),
+                    ("T1 角度", "sent_status_angle_t1"),
+                    ("T1 扭矩", "sent_status_torque_t1"),
+                    ("T2 角度", "sent_status_angle_t2"),
+                    ("T2 扭矩", "sent_status_torque_t2"),
                     ("S 状态", "sent_status_s"),
                 ] {
                     let alarm = self.sent_status_alarm(alarm_id);
@@ -1018,7 +1027,7 @@ impl UiClientApp {
         painter.rect_stroke(
             rect,
             4.0,
-            egui::Stroke::new(1.0, egui::Color32::DARK_GRAY),
+            egui::Stroke::new(1.0_f32, egui::Color32::DARK_GRAY),
             egui::StrokeKind::Outside,
         );
 
@@ -1070,7 +1079,7 @@ impl UiClientApp {
             let color = egui::Color32::from_rgb(220, 64, 52);
             painter.line_segment(
                 [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                egui::Stroke::new(1.1, color),
+                egui::Stroke::new(1.1_f32, color),
             );
             painter.text(
                 egui::pos2(rect.right() - 4.0, y - 2.0),
@@ -1106,7 +1115,7 @@ impl UiClientApp {
                 if segment.len() >= 2 {
                     painter.add(egui::Shape::line(
                         std::mem::take(&mut segment),
-                        egui::Stroke::new(1.6, egui::Color32::LIGHT_GREEN),
+                        egui::Stroke::new(1.6_f32, egui::Color32::LIGHT_GREEN),
                     ));
                 } else {
                     segment.clear();
@@ -1119,7 +1128,7 @@ impl UiClientApp {
         if segment.len() >= 2 {
             painter.add(egui::Shape::line(
                 segment,
-                egui::Stroke::new(1.6, egui::Color32::LIGHT_GREEN),
+                egui::Stroke::new(1.6_f32, egui::Color32::LIGHT_GREEN),
             ));
         }
 
@@ -1148,7 +1157,7 @@ impl UiClientApp {
                 (p.x + 8.0).clamp(rect.left() + 6.0, rect.right() - 70.0),
                 (p.y - 8.0).clamp(rect.top() + 16.0, rect.bottom() - 6.0),
             );
-            painter.line_segment([p, label_pos], egui::Stroke::new(1.0, egui::Color32::GOLD));
+            painter.line_segment([p, label_pos], egui::Stroke::new(1.0_f32, egui::Color32::GOLD));
             painter.text(
                 label_pos,
                 egui::Align2::LEFT_BOTTOM,
@@ -1156,6 +1165,46 @@ impl UiClientApp {
                 egui::FontId::proportional(11.0),
                 egui::Color32::from_rgb(190, 40, 35),
             );
+        }
+    }
+
+    fn send_can_buzhidao_start(&mut self) {
+        let data = BUZHIDAO_START_CAN_DATA;
+        let frame = CanTxFrame::new(0, BUZHIDAO_CAN_ID, BUZHIDAO_CAN_DLC, data);
+        match enqueue_can_tx(frame) {
+            Ok(()) => {
+                let message = format!(
+                    "START CAN queued: id=0x{:X} dlc={} data={:02X?}",
+                    BUZHIDAO_CAN_ID, BUZHIDAO_CAN_DLC, data
+                );
+                self.last_can_self_test_result = message.clone();
+                self.status = message;
+            }
+            Err(err) => {
+                let message = format!("CAN start failed: {err}");
+                self.last_can_self_test_result = message.clone();
+                self.status = message;
+            }
+        }
+    }
+
+    fn send_can_buzhidao_stop(&mut self) {
+        let data = BUZHIDAO_STOP_CAN_DATA;
+        let frame = CanTxFrame::new(0, BUZHIDAO_CAN_ID, BUZHIDAO_CAN_DLC, data);
+        match enqueue_can_tx(frame) {
+            Ok(()) => {
+                let message = format!(
+                    "STOP CAN queued: id=0x{:X} dlc={} data={:02X?}",
+                    BUZHIDAO_CAN_ID, BUZHIDAO_CAN_DLC, data
+                );
+                self.last_can_self_test_result = message.clone();
+                self.status = message;
+            }
+            Err(err) => {
+                let message = format!("CAN stop failed: {err}");
+                self.last_can_self_test_result = message.clone();
+                self.status = message;
+            }
         }
     }
 
@@ -1247,6 +1296,12 @@ impl eframe::App for UiClientApp {
                 }
                 if ui.button("CAN自检").clicked() {
                     self.send_can_self_test();
+                }
+                if ui.button("start").clicked() {
+                    self.send_can_buzhidao_start();
+                }
+                if ui.button("stop").clicked() {
+                    self.send_can_buzhidao_stop();
                 }
                 if ui.button("CAN回放").clicked() {
                     self.open_can_replay();

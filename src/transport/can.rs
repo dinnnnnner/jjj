@@ -191,9 +191,12 @@ impl CanFrame {
 }
 
 impl CanTxFrame {
-    pub fn new(channel: u8, identifier: u32, dlc: u8, data: [u8; 8]) -> Self {
+    pub fn new(channel: u8, identifier: u32, dlc: u8, data: impl AsRef<[u8]>) -> Self {
+        let data = data.as_ref();
+        let dlc = dlc.min(8);
+        let len = data.len().min(usize::from(dlc));
         let mut full_data = [0u8; 64];
-        full_data[..8].copy_from_slice(&data);
+        full_data[..len].copy_from_slice(&data[..len]);
         Self {
             channel,
             identifier,
@@ -656,4 +659,47 @@ fn unregister_callback_sender(id: u64) -> Result<(), CanTransportError> {
     let mut guard = slot.lock().map_err(|_| CanTransportError::LockPoisoned)?;
     guard.retain(|(existing_id, _)| *existing_id != id);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classic_tx_preserves_five_and_eight_byte_payloads() {
+        let short_data = [0xAA, 0x55, 0x06, 0x55, 0xAA];
+        let frame = CanTxFrame::new(0, 0x048, 5, short_data);
+        assert_eq!(frame.dlc, 5);
+        assert_eq!(&frame.data[..5], &short_data);
+        assert!(frame.data[5..].iter().all(|&byte| byte == 0));
+        let raw = frame.to_raw();
+        let raw_dlc = raw.dlc;
+        let raw_data = raw.data;
+        assert_eq!(raw_dlc, 5);
+        assert_eq!(raw_data, [0xAA, 0x55, 0x06, 0x55, 0xAA, 0, 0, 0]);
+
+        let full_data = [0xA5, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+        let raw = CanTxFrame::new(0, 0x123, 8, full_data).to_raw();
+        let raw_data = raw.data;
+        assert_eq!(raw_data, full_data);
+    }
+
+    #[test]
+    fn classic_tx_bounds_payload_and_pads_missing_bytes() {
+        let frame = CanTxFrame::new(0, 0x123, 3, vec![1, 2, 3, 4, 5]);
+        assert_eq!(frame.dlc, 3);
+        assert_eq!(&frame.data[..8], &[1, 2, 3, 0, 0, 0, 0, 0]);
+
+        let frame = CanTxFrame::new(0, 0x123, 8, &[1, 2][..]);
+        assert_eq!(&frame.data[..8], &[1, 2, 0, 0, 0, 0, 0, 0]);
+
+        let frame = CanTxFrame::new(0, 0x123, u8::MAX, [1; 64]);
+        assert_eq!(frame.dlc, 8);
+        assert_eq!(&frame.data[..8], &[1; 8]);
+        assert!(frame.data[8..].iter().all(|&byte| byte == 0));
+
+        let frame = CanTxFrame::new(0, 0x123, 0, [1; 8]);
+        assert_eq!(frame.dlc, 0);
+        assert!(frame.data.iter().all(|&byte| byte == 0));
+    }
 }

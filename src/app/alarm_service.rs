@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn concurrent_threshold_transitions_remain_in_order() {
         const WORKERS: usize = 4;
-        const SAMPLES: usize = 2_000;
+        const SAMPLES: usize = if cfg!(miri) { 32 } else { 2_000 };
         let bus = EventBus::new(WORKERS * SAMPLES + 1);
         let mut rx = bus.subscribe();
         let service = AlarmService::new(bus.clone());

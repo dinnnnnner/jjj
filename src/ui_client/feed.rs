@@ -192,6 +192,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     fn disconnected_ui_stops_collector_retry_loop() {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         drop(rx);
@@ -206,6 +207,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     fn disconnected_ui_closes_a_new_feed_connection() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();

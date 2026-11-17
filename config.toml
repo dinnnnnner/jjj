@@ -1,4 +1,4 @@
-﻿[ui]
+[ui]
 embed_collector = true
 
 [collector]
@@ -7,12 +7,12 @@ ui_feed_addr = "127.0.0.1:19011"
 control_addr = "127.0.0.1:19013"
 health_addr = "127.0.0.1:19012"
 can_enabled = true
-can_hardware_name = "TC1016"
-can_hardware_subtype = 11
+can_hardware_name = "auto"
+# can_hardware_subtype is selected automatically
 can_channel = 0
 can_baud_kbps = 500
 can_data_baud_kbps = 2000
-can_channels = [0, 1, 2, 3]
+can_channels = [0]
 can_signal_watchdog_enabled = true
 can_signal_timeout_ms = 2000
 

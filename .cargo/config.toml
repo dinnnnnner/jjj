@@ -1,0 +1,2 @@
+[env]
+MIRIFLAGS = { value = "-Zmiri-disable-isolation", force = false }
