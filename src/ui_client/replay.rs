@@ -10,23 +10,31 @@ fn sent_alarm_targets(alarm_id: &str, message: &str) -> [bool; 5] {
     [
         matches!(
             alarm_id,
-            "sent_status_t1" | "sent_status_angle_t1" | "sent_angle_jump_t1" | "sent_frame_gap_t1"
+            "sent_status_t1"
+                | "sent_status_angle_t1"
+                | "sent_angle_jump_t1"
+                | "sent_frame_gap_t1"
+                | "sent_diag_t1"
         ) || UiClientApp::has_sent_error_flag(message, "t1"),
         matches!(
             alarm_id,
-            "sent_status_t1" | "sent_status_torque_t1" | "sent_torque_jump_t1"
+            "sent_status_t1" | "sent_status_torque_t1" | "sent_torque_jump_t1" | "sent_diag_t1"
         ),
         matches!(
             alarm_id,
-            "sent_status_t2" | "sent_status_angle_t2" | "sent_angle_jump_t2" | "sent_frame_gap_t2"
+            "sent_status_t2"
+                | "sent_status_angle_t2"
+                | "sent_angle_jump_t2"
+                | "sent_frame_gap_t2"
+                | "sent_diag_t2"
         ) || UiClientApp::has_sent_error_flag(message, "t2"),
         matches!(
             alarm_id,
-            "sent_status_t2" | "sent_status_torque_t2" | "sent_torque_jump_t2"
+            "sent_status_t2" | "sent_status_torque_t2" | "sent_torque_jump_t2" | "sent_diag_t2"
         ),
         matches!(
             alarm_id,
-            "sent_status_s" | "sent_angle_jump_s" | "sent_frame_gap_s"
+            "sent_status_s" | "sent_angle_jump_s" | "sent_frame_gap_s" | "sent_diag_s"
         ) || UiClientApp::has_sent_error_flag(message, "s"),
     ]
 }
@@ -913,6 +921,13 @@ impl UiClientApp {
 mod tests {
     #[test]
     fn replay_maps_frame_gaps_and_all_flagged_sent_parts() {
+        for (alarm_id, targets) in [
+            ("sent_diag_t1", [true, true, false, false, false]),
+            ("sent_diag_t2", [false, false, true, true, false]),
+            ("sent_diag_s", [false, false, false, false, true]),
+        ] {
+            assert_eq!(super::sent_alarm_targets(alarm_id, "raw=0x91"), targets);
+        }
         for (sensor_id, alarm_id) in [
             "sent_status_angle_t1",
             "sent_status_torque_t1",

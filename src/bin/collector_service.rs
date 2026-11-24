@@ -6,7 +6,8 @@ use demo2::db::writer::{DbCmd, TelemetryRow};
 use demo2::domain::telemetry::axis_name;
 use demo2::feed::{TelemetryMsg, UiFeedMsg, encode_feed_msg};
 use demo2::ingress::can::{
-    CanSignalWatchdogConfig, CanSignalWatchdogTarget, SentFilterConfig, run_can_ingress,
+    CanCommand, CanSignalWatchdogConfig, CanSignalWatchdogTarget, SentFilterConfig,
+    enqueue_can_command, run_can_ingress,
 };
 use demo2::ingress::serial::{
     SerialIngressMode, parse_serial_mode, publish_status, run_auto_serial_ingress,
@@ -98,6 +99,9 @@ fn telemetry_msg_from_sample(
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ControlCmd {
+    CanCommand {
+        command: CanCommand,
+    },
     SetCanAlarmThresholds {
         high: [Option<f64>; 3],
         low: [Option<f64>; 3],
@@ -193,7 +197,7 @@ async fn persist_batch(
     delay: Duration,
 ) {
     retry_write(sink, batch, delay, |err| {
-        stats.db_connected.store(false, Ordering::Relaxed);
+          stats.db_connected.store(false, Ordering::Relaxed);
         record_db_write_error(stats, "persistence_retry", err);
     })
     .await;
@@ -489,6 +493,9 @@ async fn handle_control_client(
     );
     let cmd = serde_json::from_str::<ControlCmd>(line.trim())?;
     match cmd {
+        ControlCmd::CanCommand { command } => {
+            enqueue_can_command(command).map_err(anyhow::Error::msg)?;
+        }
         ControlCmd::SetCanAlarmThresholds { high, low } => {
             alarm_service
                 .set_can_axis_thresholds(high, low)
@@ -1200,6 +1207,39 @@ mod tests {
                     .unwrap();
                 assert_eq!(stats.ui_drop.load(Ordering::Relaxed), 0);
             });
+    }
+
+    #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
+    async fn control_socket_routes_can_commands_and_reports_unavailable_hardware() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bus = EventBus::new(4);
+        let server = tokio::spawn(run_control_server(
+            listener,
+            AlarmService::new(bus.clone()),
+            bus,
+        ));
+        for command in [CanCommand::Start, CanCommand::Stop, CanCommand::SelfTest] {
+            let mut socket = TcpStream::connect(addr).await.unwrap();
+            let request = serde_json::json!({"type": "can_command", "command": command});
+            socket
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut reply = String::new();
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                BufReader::new(socket).read_line(&mut reply),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let response: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(response["ok"], false);
+            assert_eq!(response["error"], "collector CAN channel not ready");
+        }
+        server.abort();
     }
 
     #[tokio::test]

@@ -1,7 +1,6 @@
 use demo2::domain::AlarmEvent;
 use demo2::domain::alarm_sync::{AlarmSnapshot, AlarmUpdate};
-use demo2::ingress::can::enqueue_can_tx;
-use demo2::transport::can::CanTxFrame;
+use demo2::ingress::can::CanCommand;
 use eframe::egui;
 use std::collections::VecDeque;
 use std::ops::{Deref, DerefMut};

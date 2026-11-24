@@ -1,5 +1,6 @@
 pub mod alarm;
 pub mod config;
+pub mod diagnostics;
 pub mod events;
 pub mod feed;
 pub mod fonts;

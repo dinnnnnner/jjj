@@ -10,12 +10,11 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader, Lines};
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 use tokio::runtime::Builder;
+use tokio::sync::watch;
 use tokio::time::{self, MissedTickBehavior};
 
 const DEFAULT_PORT: &str = "COM4";
@@ -375,9 +374,23 @@ fn drain_ack(
     Ok(ack_count)
 }
 
+async fn wait_for_replay_row(stop: &mut watch::Receiver<bool>, delay: Duration) -> bool {
+    if *stop.borrow() {
+        return false;
+    }
+    if !delay.is_zero() {
+        tokio::select! {
+            biased;
+            _ = stop.changed() => return false,
+            _ = time::sleep(delay) => {}
+        }
+    }
+    !*stop.borrow()
+}
+
 fn run_sender(
     config: SenderConfig,
-    stop_flag: Arc<AtomicBool>,
+    stop_flag: watch::Receiver<bool>,
     tx: Sender<WorkerMsg>,
 ) -> anyhow::Result<()> {
     let mut port = serialport::new(&config.port, config.baud)
@@ -408,7 +421,7 @@ fn run_sender(
 
 fn run_legacy_sender(
     config: SenderConfig,
-    stop_flag: Arc<AtomicBool>,
+    stop_flag: watch::Receiver<bool>,
     tx: Sender<WorkerMsg>,
     port: &mut dyn serialport::SerialPort,
 ) -> anyhow::Result<()> {
@@ -427,7 +440,7 @@ fn run_legacy_sender(
     )));
 
     for tick in 0..total_ticks {
-        if stop_flag.load(Ordering::Relaxed) {
+        if *stop_flag.borrow() {
             let _ = tx.send(WorkerMsg::Finished {
                 ok: true,
                 message: "send stopped by user".to_string(),
@@ -435,7 +448,7 @@ fn run_legacy_sender(
             return Ok(());
         }
         for sensor_id in 0..config.sensor_count {
-            if stop_flag.load(Ordering::Relaxed) {
+            if *stop_flag.borrow() {
                 let _ = tx.send(WorkerMsg::Finished {
                     ok: true,
                     message: "send stopped by user".to_string(),
@@ -536,7 +549,7 @@ fn parse_can_export_row(line: &str, line_no: usize) -> anyhow::Result<CanExportR
 
 async fn run_demo_sender(
     config: SenderConfig,
-    stop_flag: Arc<AtomicBool>,
+    stop_flag: watch::Receiver<bool>,
     tx: Sender<WorkerMsg>,
     port: &mut dyn serialport::SerialPort,
 ) -> anyhow::Result<()> {
@@ -556,7 +569,7 @@ async fn run_demo_sender(
     )));
 
     while Instant::now() < deadline {
-        if stop_flag.load(Ordering::Relaxed) {
+        if *stop_flag.borrow() {
             let _ = tx.send(WorkerMsg::Finished {
                 ok: true,
                 message: "send stopped by user".to_string(),
@@ -606,7 +619,7 @@ async fn run_demo_sender(
 
 async fn run_sent_sender(
     config: SenderConfig,
-    stop_flag: Arc<AtomicBool>,
+    stop_flag: watch::Receiver<bool>,
     tx: Sender<WorkerMsg>,
     port: &mut dyn serialport::SerialPort,
 ) -> anyhow::Result<()> {
@@ -631,7 +644,7 @@ async fn run_sent_sender(
     )));
 
     while Instant::now() < deadline {
-        if stop_flag.load(Ordering::Relaxed) {
+        if *stop_flag.borrow() {
             let _ = tx.send(WorkerMsg::Finished {
                 ok: true,
                 message: "send stopped by user".to_string(),
@@ -723,7 +736,7 @@ struct SerialSenderUiApp {
     can_tx_counter: u8,
     can_export_path: String,
     worker_rx: Option<Receiver<WorkerMsg>>,
-    stop_flag: Option<Arc<AtomicBool>>,
+    stop_flag: Option<watch::Sender<bool>>,
 }
 
 impl SerialSenderUiApp {
@@ -949,10 +962,9 @@ impl SerialSenderUiApp {
         }
 
         let (tx, rx) = mpsc::channel();
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let stop_flag2 = stop_flag.clone();
+        let (stop_tx, stop_rx) = watch::channel(false);
         self.worker_rx = Some(rx);
-        self.stop_flag = Some(stop_flag);
+        self.stop_flag = Some(stop_tx);
         self.status = format!("starting: {} @ {}", config.port, config.baud);
         self.push_log(self.status.clone());
         self.push_log(format!(
@@ -964,7 +976,7 @@ impl SerialSenderUiApp {
         self.last_req = 0;
 
         thread::spawn(move || {
-            if let Err(err) = run_sender(config, stop_flag2, tx.clone()) {
+            if let Err(err) = run_sender(config, stop_rx, tx.clone()) {
                 let _ = tx.send(WorkerMsg::Finished {
                     ok: false,
                     message: format!("{err:#}"),
@@ -1042,12 +1054,11 @@ impl SerialSenderUiApp {
             return;
         }
 
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let stop_flag2 = stop_flag.clone();
+        let (stop_tx, mut stop_rx) = watch::channel(false);
         let (tx, rx) = mpsc::channel();
         let tx_for_worker = tx.clone();
         self.worker_rx = Some(rx);
-        self.stop_flag = Some(stop_flag);
+        self.stop_flag = Some(stop_tx);
         self.sent_frames = 0;
         self.ack_frames = 0;
         self.last_req = 0;
@@ -1081,7 +1092,9 @@ impl SerialSenderUiApp {
                     let mut last_ts_ms = first_ts_ms;
                     for (idx, row) in rows.enumerate() {
                         let row = row?;
-                        if stop_flag2.load(Ordering::Relaxed) {
+                        let delay_ms = row.ts_ms.saturating_sub(last_ts_ms).max(0) as u64;
+                        if !wait_for_replay_row(&mut stop_rx, Duration::from_millis(delay_ms)).await
+                        {
                             let _ = tx_for_worker.send(WorkerMsg::Finished {
                                 ok: true,
                                 message: "CAN export replay stopped by user".to_string(),
@@ -1090,10 +1103,6 @@ impl SerialSenderUiApp {
                             return Ok(());
                         }
 
-                        let delay_ms = (row.ts_ms - last_ts_ms).max(0) as u64;
-                        if delay_ms > 0 {
-                            time::sleep(Duration::from_millis(delay_ms)).await;
-                        }
                         last_ts_ms = row.ts_ms;
 
                         let mut data = [0u8; 8];
@@ -1151,7 +1160,7 @@ impl SerialSenderUiApp {
 
     fn stop_worker(&mut self) {
         if let Some(flag) = &self.stop_flag {
-            flag.store(true, Ordering::Relaxed);
+            flag.send_replace(true);
             self.status = "stop requested".to_string();
             self.push_log("stop requested");
         }
@@ -1330,4 +1339,23 @@ fn main() -> eframe::Result<()> {
         Ok(Box::new(SerialSenderUiApp::new()))
     };
     eframe::run_native("serial_sender_ui", options, Box::new(app_creator))
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stop_wakes_a_pending_replay_row_and_skips_subsequent_rows() {
+        let (stop, mut rx) = watch::channel(false);
+        assert!(wait_for_replay_row(&mut rx, Duration::ZERO).await);
+        {
+            let wait = wait_for_replay_row(&mut rx, Duration::from_secs(600));
+            tokio::pin!(wait);
+            assert!(futures_util::poll!(&mut wait).is_pending());
+            stop.send_replace(true);
+            assert!(!time::timeout(Duration::from_secs(1), wait).await.unwrap());
+        }
+        assert!(!wait_for_replay_row(&mut rx, Duration::ZERO).await);
+    }
 }

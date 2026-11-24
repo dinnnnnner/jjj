@@ -383,7 +383,7 @@ impl UiClientApp {
         self.send_control_command(payload)
     }
 
-    fn send_control_command(&self, payload: serde_json::Value) -> Result<(), String> {
+    pub(crate) fn send_control_command(&self, payload: serde_json::Value) -> Result<(), String> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

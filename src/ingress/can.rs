@@ -3,8 +3,8 @@ use crate::bus::{AppEvent, DeviceEvent, EventBus, TelemetrySourceKind};
 use crate::domain::{AlarmEvent, AlarmLevel};
 use crate::ingress::serial::publish_status;
 use crate::protocol::can_data::{
-    SentCanError, decode_axis_sample, decode_self_test_response, decode_sent_data,
-    decode_sent_error,
+    SentCanDiagnostic, SentCanError, decode_axis_sample, decode_self_test_response,
+    decode_sent_data, decode_sent_diagnostic, decode_sent_error,
 };
 use crate::signal::SentMovingAverage;
 use crate::transport::can::{
@@ -12,31 +12,66 @@ use crate::transport::can::{
     HW_SUBTYPE_TC1012, HW_SUBTYPE_TC1016,
 };
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, error::TryRecvError};
+use tokio::sync::mpsc::{self, error::TryRecvError};
 
-static CAN_TX_SENDER: OnceLock<Mutex<Option<UnboundedSender<CanTxFrame>>>> = OnceLock::new();
+struct CanTxQueue {
+    command_channel: u8,
+    sender: mpsc::Sender<CanTxFrame>,
+}
+
+static CAN_TX_SENDER: Mutex<Option<CanTxQueue>> = Mutex::new(None);
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanCommand {
+    Start,
+    Stop,
+    SelfTest,
+}
+
+impl CanCommand {
+    fn frame(self, channel: u8) -> CanTxFrame {
+        match self {
+            Self::Start => CanTxFrame::new(channel, 0x048, 5, [0xAA, 0x55, 0x06, 0x55, 0xAA]),
+            Self::Stop => CanTxFrame::new(channel, 0x048, 5, [0xAA, 0x55, 0x07, 0x55, 0xAA]),
+            Self::SelfTest => CanTxFrame::new(
+                channel,
+                0x123,
+                8,
+                [0xA5, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+            ),
+        }
+    }
+}
+
+pub fn enqueue_can_command(command: CanCommand) -> Result<(), String> {
+    enqueue_frame(|channel| command.frame(channel))
+}
 
 pub fn enqueue_can_tx(frame: CanTxFrame) -> Result<(), String> {
-    let slot = CAN_TX_SENDER.get_or_init(|| Mutex::new(None));
-    let guard = slot
+    enqueue_frame(|_| frame)
+}
+
+fn enqueue_frame(build: impl FnOnce(u8) -> CanTxFrame) -> Result<(), String> {
+    let guard = CAN_TX_SENDER
         .lock()
         .map_err(|_| "CAN TX queue lock poisoned".to_string())?;
-    let Some(sender) = guard.as_ref() else {
+    let Some(queue) = guard.as_ref() else {
         return Err("collector CAN channel not ready".to_string());
     };
-    sender
-        .send(frame)
+    queue
+        .sender
+        .try_send(build(queue.command_channel))
         .map_err(|err| format!("collector CAN TX enqueue failed: {err}"))
 }
 
-fn set_can_tx_sender(sender: Option<UnboundedSender<CanTxFrame>>) -> Result<(), String> {
-    let slot = CAN_TX_SENDER.get_or_init(|| Mutex::new(None));
-    let mut guard = slot
+fn set_can_tx_sender(queue: Option<CanTxQueue>) -> Result<(), String> {
+    let mut guard = CAN_TX_SENDER
         .lock()
         .map_err(|_| "CAN TX queue lock poisoned".to_string())?;
-    *guard = sender;
+    *guard = queue;
     Ok(())
 }
 
@@ -149,7 +184,8 @@ impl CanIngressCore {
                 frame_count: 0,
                 sent_filter: SentMovingAverage::new(self.sent_filter_config.window_size),
                 sent_status_active: [false; 5],
-                active_sent_errors: HashSet::new(),
+                sent_diagnostic_codes: [None; 3],
+                active_sent_errors: HashMap::new(),
                 clock: CanClock::default(),
             });
         let time = state.clock.capture(frame.timestamp_us, frame.received_at);
@@ -161,6 +197,17 @@ impl CanIngressCore {
         let is_tx = frame.is_tx();
         let identifier = frame.identifier;
         let data = frame.data_bytes();
+
+        if let Some(diagnostic) = decode_sent_diagnostic(is_tx, identifier, data) {
+            reconcile_sent_diagnostic_events(
+                &device_id,
+                identifier,
+                diagnostic,
+                &mut state.sent_diagnostic_codes,
+                now,
+                &mut events,
+            );
+        }
 
         if let Some((x_ok, y_ok, z_ok)) = decode_self_test_response(is_tx, identifier, data) {
             events.push(CanIngressEvent::Status(format!(
@@ -304,8 +351,11 @@ pub async fn run_can_ingress(
     let Some((mut transport, active_config)) = connect_can_transport(config, &bus).await else {
         return;
     };
-    let (tx_sender, mut tx_receiver) = mpsc::unbounded_channel();
-    let _ = set_can_tx_sender(Some(tx_sender));
+    let (sender, mut tx_receiver) = mpsc::channel(64);
+    let _ = set_can_tx_sender(Some(CanTxQueue {
+        command_channel: active_config.channels[0].index,
+        sender,
+    }));
 
     publish_status(
         &bus,
@@ -470,7 +520,14 @@ fn candidate_can_configs(config: &CanTransportConfig) -> Vec<CanTransportConfig>
     };
 
     for (hardware_name, hardware_subtype) in hardware_candidates {
-        for channels in &channel_candidates {
+        let mut hardware_channel_candidates = channel_candidates.clone();
+        if hardware_subtype == HW_SUBTYPE_TC1012 {
+            let configured = &channel_candidates[0];
+            for count in (1..configured.len()).rev() {
+                hardware_channel_candidates.push(configured[..count].to_vec());
+            }
+        }
+        for channels in &hardware_channel_candidates {
             let mut candidate = config.clone();
             candidate.hardware_name = hardware_name.clone();
             candidate.hardware_subtype = hardware_subtype;
@@ -527,7 +584,7 @@ async fn drain_tx_queue(
     transport: &mut CanTransport,
     bus: &EventBus,
     config: &CanTransportConfig,
-    rx: &mut UnboundedReceiver<CanTxFrame>,
+    rx: &mut mpsc::Receiver<CanTxFrame>,
 ) {
     loop {
         let frame = match rx.try_recv() {
@@ -610,7 +667,8 @@ struct CanChannelRuntime {
     frame_count: u64,
     sent_filter: SentMovingAverage,
     sent_status_active: [bool; 5],
-    active_sent_errors: HashSet<u8>,
+    sent_diagnostic_codes: [Option<u8>; 3],
+    active_sent_errors: HashMap<u8, SentCanError>,
     clock: CanClock,
 }
 
@@ -689,6 +747,50 @@ fn signal_timeout_alarm_event(
     }
 }
 
+fn reconcile_sent_diagnostic_events(
+    device_id: &str,
+    identifier: u32,
+    diagnostic: SentCanDiagnostic,
+    previous: &mut [Option<u8>; 3],
+    now: SystemTime,
+    events: &mut Vec<CanIngressEvent>,
+) {
+    let slot = &mut previous[diagnostic.source.index()];
+    if *slot == Some(diagnostic.code) {
+        return;
+    }
+    let was_active = slot.is_some_and(|code| code & 0x7F != 0);
+    *slot = Some(diagnostic.code);
+    let active = diagnostic.has_fault();
+    if !active && !was_active {
+        return;
+    }
+    let cleared = !active;
+    let alarm = AlarmEvent {
+        device_id: device_id.to_string(),
+        alarm_id: diagnostic.source.alarm_id().to_string(),
+        level: AlarmLevel::Critical,
+        message: format!(
+            "CAN 0x{identifier:03X} SENT {} 诊断{}: raw=0x{:02X}, channel={}, common=0x{:X} {}, channel_error=0x{:X} {}",
+            diagnostic.source.label(),
+            if cleared { "恢复正常" } else { "异常" },
+            diagnostic.code,
+            diagnostic.channel(),
+            diagnostic.common_code(),
+            diagnostic.common_error(),
+            diagnostic.channel_code(),
+            diagnostic.channel_error(),
+        ),
+        raised_at: now,
+        cleared,
+    };
+    if cleared {
+        events.push(CanIngressEvent::AlarmCleared(alarm));
+    } else {
+        events.push(CanIngressEvent::AlarmRaised(alarm));
+    }
+}
+
 fn reconcile_sent_status_events(
     device_id: &str,
     status: &[(usize, u8)],
@@ -746,30 +848,30 @@ fn reconcile_sent_status_events(
 fn reconcile_sent_error_events(
     device_id: &str,
     error: SentCanError,
-    active_errors: &mut HashSet<u8>,
+    active_errors: &mut HashMap<u8, SentCanError>,
     now: SystemTime,
     events: &mut Vec<CanIngressEvent>,
 ) {
     if error.error_type == 0 {
-        for error_type in active_errors.drain().collect::<Vec<_>>() {
-            push_sent_error_events(device_id, error_type, error, true, now, events);
+        for (_, previous) in active_errors.drain() {
+            push_sent_error_events(device_id, previous, true, now, events);
         }
         return;
     }
 
-    if active_errors.insert(error.error_type) {
-        push_sent_error_events(device_id, error.error_type, error, false, now, events);
+    if active_errors.insert(error.error_type, error) != Some(error) {
+        push_sent_error_events(device_id, error, false, now, events);
     }
 }
 
 fn push_sent_error_events(
     device_id: &str,
-    error_type: u8,
     error: SentCanError,
     cleared: bool,
     now: SystemTime,
     events: &mut Vec<CanIngressEvent>,
 ) {
+    let error_type = error.error_type;
     let detail = format!(
         "SENT error type={} t1={} t2={} s={} {}",
         error_type,
@@ -811,6 +913,79 @@ fn format_can_frame(frame: &CanFrame) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collector_commands_queue_the_expected_frames_on_the_active_channel() {
+        let (sender, mut rx) = mpsc::channel(3);
+        set_can_tx_sender(Some(CanTxQueue {
+            command_channel: 2,
+            sender,
+        }))
+        .unwrap();
+        for (command, id, payload) in [
+            (
+                CanCommand::Start,
+                0x048,
+                &[0xAA, 0x55, 0x06, 0x55, 0xAA][..],
+            ),
+            (CanCommand::Stop, 0x048, &[0xAA, 0x55, 0x07, 0x55, 0xAA]),
+            (
+                CanCommand::SelfTest,
+                0x123,
+                &[0xA5, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+            ),
+        ] {
+            enqueue_can_command(command).unwrap();
+            let frame = rx.try_recv().unwrap();
+            assert_eq!((frame.channel, frame.identifier), (2, id));
+            assert_eq!(&frame.data[..usize::from(frame.dlc)], payload);
+        }
+        set_can_tx_sender(None).unwrap();
+        assert!(enqueue_can_command(CanCommand::SelfTest).is_err());
+    }
+
+    #[test]
+    fn legacy_error_updates_and_clears_keep_the_last_flags_per_type() {
+        let mut active = HashMap::new();
+        let mut receive = |data: [u8; 4]| {
+            let mut events = Vec::new();
+            let error = decode_sent_error(false, 3, &data).unwrap();
+            reconcile_sent_error_events(
+                "can://test:ch1",
+                error,
+                &mut active,
+                SystemTime::UNIX_EPOCH,
+                &mut events,
+            );
+            events
+                .into_iter()
+                .filter_map(|event| match event {
+                    CanIngressEvent::AlarmRaised(alarm) | CanIngressEvent::AlarmCleared(alarm) => {
+                        Some(alarm)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(receive([1, 1, 0, 0]).len(), 1);
+        assert!(receive([1, 1, 0, 0]).is_empty());
+        assert!(receive([1, 0, 1, 0])[0].message.contains("t1=0 t2=1 s=0"));
+        assert_eq!(receive([2, 0, 0, 1]).len(), 1);
+        let clears = receive([0, 0, 0, 0]);
+        assert_eq!(clears.len(), 2);
+        assert!(clears.iter().all(|alarm| alarm.cleared));
+        for (id, flags) in [
+            ("sent_error_1", "t1=0 t2=1 s=0"),
+            ("sent_error_2", "t1=0 t2=0 s=1"),
+        ] {
+            assert!(
+                clears
+                    .iter()
+                    .any(|alarm| alarm.alarm_id == id && alarm.message.contains(flags))
+            );
+        }
+        assert!(receive([0, 0, 0, 0]).is_empty());
+    }
 
     #[test]
     fn transmitted_axis_echo_does_not_produce_measurements() {
@@ -889,6 +1064,130 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn diagnostic_frame(channel: u8, identifier: u32, source: u8, code: u8) -> CanFrame {
+        let mut frame = axis_frame(channel, 0);
+        frame.identifier = identifier;
+        frame.dlc = 2;
+        frame.data = [0; 64];
+        frame.data[..2].copy_from_slice(&[source, code]);
+        frame
+    }
+
+    #[test]
+    fn diagnostics_raise_update_clear_and_preserve_other_sources_and_can_channels() {
+        let config = two_channel_config();
+        let mut core = CanIngressCore::new(
+            SentFilterConfig::default(),
+            &CanSignalWatchdogConfig::default(),
+            &config.channels,
+            Instant::now(),
+        );
+        let bus = EventBus::new(64);
+        for (channel, identifier, source, alarm_id) in [
+            (0, 0x102, 1, "sent_diag_t1"),
+            (0, 0x101, 2, "sent_diag_t2"),
+            (0, 0x101, 3, "sent_diag_s"),
+            (1, 0x102, 1, "sent_diag_t1"),
+        ] {
+            let mut frame = diagnostic_frame(channel, identifier, source, 0);
+            let normal = core.handle_frame(&config, frame);
+            assert!(alarm_ids(&normal).is_empty());
+            assert!(
+                !normal
+                    .iter()
+                    .any(|event| matches!(event, CanIngressEvent::Telemetry { .. }))
+            );
+            frame.data[1] = 0x91;
+            let raised = core.handle_frame(&config, frame);
+            assert_eq!(alarm_ids(&raised), HashSet::from([alarm_id.to_owned()]));
+            let alarm = raised
+                .iter()
+                .find_map(|event| match event {
+                    CanIngressEvent::AlarmRaised(alarm) => Some(alarm),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(matches!(alarm.level, AlarmLevel::Critical));
+            assert!(alarm.message.contains("raw=0x91, channel=B"));
+            assert!(alarm.message.contains("ERR_LC_AMPL"));
+            assert!(alarm.message.contains("ERR_GAIN_OVF"));
+            for event in raised {
+                publish_can_ingress_event(&bus, event);
+            }
+            assert!(alarm_ids(&core.handle_frame(&config, frame)).is_empty());
+        }
+        assert_eq!(bus.alarm_snapshot().alarms.len(), 4);
+        let mut t1 = diagnostic_frame(0, 0x102, 1, 0x26);
+        let changed = core.handle_frame(&config, t1);
+        assert_eq!(
+            alarm_ids(&changed),
+            HashSet::from(["sent_diag_t1".to_owned()])
+        );
+        for event in changed {
+            publish_can_ingress_event(&bus, event);
+        }
+        let snapshot = bus.alarm_snapshot();
+        assert_eq!(snapshot.alarms.len(), 4);
+        assert!(
+            snapshot
+                .alarms
+                .iter()
+                .any(|alarm| alarm.device_id.ends_with(":ch0")
+                    && alarm.alarm_id == "sent_diag_t1"
+                    && alarm.message.contains("ERR_ADC_CLP")
+                    && alarm.message.contains("channel=A"))
+        );
+        // Realtime status is independent of short-serial diagnostics.
+        assert!(alarm_ids(&core.handle_frame(&config, sent_frame(2, 10, 2047))).is_empty());
+        t1.data[1] = 0x80; // Channel B marker alone is not a fault.
+        let cleared = core.handle_frame(&config, t1);
+        assert!(
+            cleared
+                .iter()
+                .any(|event| matches!(event, CanIngressEvent::AlarmCleared(_)))
+        );
+        for event in cleared {
+            publish_can_ingress_event(&bus, event);
+        }
+        let snapshot = bus.alarm_snapshot();
+        assert_eq!(snapshot.alarms.len(), 3);
+        assert!(
+            snapshot
+                .alarms
+                .iter()
+                .any(|alarm| alarm.device_id.ends_with(":ch1") && alarm.alarm_id == "sent_diag_t1")
+        );
+        assert!(alarm_ids(&core.handle_frame(&config, t1)).is_empty());
+    }
+
+    #[test]
+    fn diagnostic_frames_ignore_tx_invalid_sources_and_keep_axis_0x102_compatible() {
+        let config = CanTransportConfig::default();
+        let mut core = CanIngressCore::new(
+            SentFilterConfig::default(),
+            &CanSignalWatchdogConfig::default(),
+            &config.channels,
+            Instant::now(),
+        );
+        let mut frame = diagnostic_frame(0, 0x102, 1, 0xFF);
+        frame.properties = 1;
+        assert!(alarm_ids(&core.handle_frame(&config, frame)).is_empty());
+        frame.properties = 0;
+        frame.dlc = 1;
+        assert!(alarm_ids(&core.handle_frame(&config, frame)).is_empty());
+        frame.dlc = 2;
+        frame.data[0] = 2;
+        assert!(alarm_ids(&core.handle_frame(&config, frame)).is_empty());
+        frame = axis_frame(0, 123);
+        frame.identifier = 0x102;
+        let events = core.handle_frame(&config, frame);
+        assert!(alarm_ids(&events).is_empty());
+        assert!(events.iter().any(|event| matches!(event,
+            CanIngressEvent::Telemetry { sensor_id: 1, value, source_kind: TelemetrySourceKind::CanAxis, .. }
+                if *value == 123.0
+        )));
     }
 
     fn axis_frame_count(events: &[CanIngressEvent]) -> Option<u64> {
@@ -1622,6 +1921,17 @@ mod tests {
             CanIngressEvent::AlarmCleared(alarm)
                 if alarm.alarm_id == "can_signal_timeout_ch0_id555"
         )));
+    }
+
+    #[test]
+    fn two_tc1012_adapters_are_preferred_with_a_single_adapter_fallback() {
+        let mut config = two_channel_config();
+        config.hardware_name = "TC1012".to_string();
+        config.hardware_subtype = HW_SUBTYPE_TC1012;
+        let candidates = candidate_can_configs(&config);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].channels, config.channels);
+        assert_eq!(candidates[1].channels, config.channels[..1]);
     }
 
     #[test]

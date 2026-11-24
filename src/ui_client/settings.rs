@@ -16,13 +16,6 @@ pub(crate) const UI_QUEUE_CAPACITY: usize = 50_000;
 pub(crate) const ALARM_RECORD_DEFAULT_WINDOW_MS: i64 = 5 * 60 * 1000;
 pub(crate) const ALARM_RECORD_PAGE_SIZE: i64 = 50;
 pub(crate) const ALARM_REPLAY_CONTEXT_MS: i64 = 30 * 1000;
-pub(crate) const SELF_TEST_CAN_ID: u32 = 0x123;
-pub(crate) const BUZHIDAO_CAN_ID: u32 = 0x048;
-pub(crate) const SELF_TEST_CAN_DLC: u8 = 8;
-pub(crate) const BUZHIDAO_CAN_DLC: u8 = 5;
-pub(crate) const SELF_TEST_CAN_DATA: [u8; 8] = [0xA5, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
-pub(crate) const BUZHIDAO_START_CAN_DATA: [u8; 5] = [0xAA, 0x55, 0x06, 0x55, 0xAA];
-pub(crate) const BUZHIDAO_STOP_CAN_DATA: [u8; 5] = [0xAA, 0x55, 0x07, 0x55, 0xAA];
 
 pub(crate) const CAN_REPLAY_DEFAULT_WINDOW_MS: i64 = 5 * 60 * 1000;
 pub(crate) const CAN_REPLAY_MIN_SPAN_SEC: f64 = 1.0;

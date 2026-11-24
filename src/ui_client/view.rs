@@ -190,6 +190,7 @@ impl UiClientApp {
         self.active_alarms.values().find(|item| {
             item.event.alarm_id.starts_with("sent_error_")
                 || item.event.alarm_id.starts_with("sent_status_")
+                || item.event.alarm_id.starts_with("sent_diag_")
         })
     }
 
@@ -216,7 +217,7 @@ impl UiClientApp {
                         "OK",
                         egui::Color32::from_rgb(64, 170, 92),
                         "no SENT alarm".to_string(),
-                        "waiting for CAN 0x003 status...".to_string(),
+                        "waiting for SENT fault or diagnostic frames...".to_string(),
                     ),
                 };
 
@@ -281,7 +282,6 @@ impl UiClientApp {
                         ui.colored_label(color, if alarm.is_some() { "故障" } else { "正常" });
                     });
                 }
-                ui.small("任一 CAN 通道故障时亮红灯");
             });
     }
 
@@ -1157,7 +1157,10 @@ impl UiClientApp {
                 (p.x + 8.0).clamp(rect.left() + 6.0, rect.right() - 70.0),
                 (p.y - 8.0).clamp(rect.top() + 16.0, rect.bottom() - 6.0),
             );
-            painter.line_segment([p, label_pos], egui::Stroke::new(1.0_f32, egui::Color32::GOLD));
+            painter.line_segment(
+                [p, label_pos],
+                egui::Stroke::new(1.0_f32, egui::Color32::GOLD),
+            );
             painter.text(
                 label_pos,
                 egui::Align2::LEFT_BOTTOM,
@@ -1168,65 +1171,13 @@ impl UiClientApp {
         }
     }
 
-    fn send_can_buzhidao_start(&mut self) {
-        let data = BUZHIDAO_START_CAN_DATA;
-        let frame = CanTxFrame::new(0, BUZHIDAO_CAN_ID, BUZHIDAO_CAN_DLC, data);
-        match enqueue_can_tx(frame) {
-            Ok(()) => {
-                let message = format!(
-                    "START CAN queued: id=0x{:X} dlc={} data={:02X?}",
-                    BUZHIDAO_CAN_ID, BUZHIDAO_CAN_DLC, data
-                );
-                self.last_can_self_test_result = message.clone();
-                self.status = message;
-            }
-            Err(err) => {
-                let message = format!("CAN start failed: {err}");
-                self.last_can_self_test_result = message.clone();
-                self.status = message;
-            }
-        }
-    }
-
-    fn send_can_buzhidao_stop(&mut self) {
-        let data = BUZHIDAO_STOP_CAN_DATA;
-        let frame = CanTxFrame::new(0, BUZHIDAO_CAN_ID, BUZHIDAO_CAN_DLC, data);
-        match enqueue_can_tx(frame) {
-            Ok(()) => {
-                let message = format!(
-                    "STOP CAN queued: id=0x{:X} dlc={} data={:02X?}",
-                    BUZHIDAO_CAN_ID, BUZHIDAO_CAN_DLC, data
-                );
-                self.last_can_self_test_result = message.clone();
-                self.status = message;
-            }
-            Err(err) => {
-                let message = format!("CAN stop failed: {err}");
-                self.last_can_self_test_result = message.clone();
-                self.status = message;
-            }
-        }
-    }
-
-    fn send_can_self_test(&mut self) {
-        self.can_self_test_counter = self.can_self_test_counter.wrapping_add(1);
-        let data = SELF_TEST_CAN_DATA;
-        let frame = CanTxFrame::new(0, SELF_TEST_CAN_ID, SELF_TEST_CAN_DLC, data);
-        match enqueue_can_tx(frame) {
-            Ok(()) => {
-                let message = format!(
-                    "CAN self-test queued: id=0x{:X} dlc={} data={:02X?}，等待 collector 回报自检结果",
-                    SELF_TEST_CAN_ID, SELF_TEST_CAN_DLC, data
-                );
-                self.last_can_self_test_result = message.clone();
-                self.status = message;
-            }
-            Err(err) => {
-                let message = format!("CAN self-test failed: {err}");
-                self.last_can_self_test_result = message.clone();
-                self.status = message;
-            }
-        }
+    fn send_can_command(&mut self, command: CanCommand) {
+        let payload = serde_json::json!({"type": "can_command", "command": command});
+        self.status = match self.send_control_command(payload) {
+            Ok(()) => format!("CAN {command:?} 已加入采集器发送队列"),
+            Err(err) => format!("CAN {command:?} 失败: {err}"),
+        };
+        self.last_can_self_test_result = self.status.clone();
     }
 }
 
@@ -1295,13 +1246,13 @@ impl eframe::App for UiClientApp {
                     self.dynamic_windows.clear();
                 }
                 if ui.button("CAN自检").clicked() {
-                    self.send_can_self_test();
+                    self.send_can_command(CanCommand::SelfTest);
                 }
                 if ui.button("start").clicked() {
-                    self.send_can_buzhidao_start();
+                    self.send_can_command(CanCommand::Start);
                 }
                 if ui.button("stop").clicked() {
-                    self.send_can_buzhidao_stop();
+                    self.send_can_command(CanCommand::Stop);
                 }
                 if ui.button("CAN回放").clicked() {
                     self.open_can_replay();
@@ -1377,6 +1328,7 @@ impl eframe::App for UiClientApp {
         self.draw_demo_alarm_indicator(ctx);
         self.draw_sent_alarm_indicator(ctx);
         self.draw_sent_status_indicators(ctx);
+        self.draw_sent_diagnostics(ctx);
         self.draw_sent_jump_indicator(ctx);
         self.draw_sent_jump_threshold_panel(ctx);
         self.draw_sent_angle_jump_indicator(ctx);

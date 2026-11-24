@@ -401,6 +401,8 @@ impl CanTransport {
                 (api.tsapp_set_can_channel_count)(i32::from(max_channel) + 1)
             })?;
             for ch in &channels {
+                let (hardware_index, hardware_channel) =
+                    hardware_can_endpoint(self.config.hardware_subtype, ch.index);
                 check("tsapp_set_mapping_verbose", unsafe {
                     (api.tsapp_set_mapping_verbose)(
                         app_name.as_ptr(),
@@ -409,8 +411,8 @@ impl CanTransport {
                         hw_name.as_ptr(),
                         HW_TYPE_TS_USB_DEVICE,
                         self.config.hardware_subtype,
-                        0,
-                        i32::from(ch.index),
+                        hardware_index,
+                        hardware_channel,
                         1,
                     )
                 })?;
@@ -585,6 +587,15 @@ unsafe extern "system" fn on_canfd_event(_: *mut i32, frame: *const TLibCanFd) {
     }
 }
 
+fn hardware_can_endpoint(hardware_subtype: i32, channel: u8) -> (i32, i32) {
+    // Each TC1012 adapter exposes one CAN port.
+    if hardware_subtype == HW_SUBTYPE_TC1012 {
+        (i32::from(channel), 0)
+    } else {
+        (0, i32::from(channel))
+    }
+}
+
 fn resolve_tsmaster_bin(configured: Option<PathBuf>) -> PathBuf {
     if let Some(path) = configured {
         return path;
@@ -664,6 +675,18 @@ fn unregister_callback_sender(id: u64) -> Result<(), CanTransportError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channels_select_tc1012_adapters_or_tc1016_ports() {
+        assert_eq!(hardware_can_endpoint(HW_SUBTYPE_TC1012, 0), (0, 0));
+        assert_eq!(hardware_can_endpoint(HW_SUBTYPE_TC1012, 1), (1, 0));
+        for channel in 0..4 {
+            assert_eq!(
+                hardware_can_endpoint(HW_SUBTYPE_TC1016, channel),
+                (0, i32::from(channel))
+            );
+        }
+    }
 
     #[test]
     fn classic_tx_preserves_five_and_eight_byte_payloads() {

@@ -1,4 +1,4 @@
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SentCanError {
     pub error_type: u8,
     pub t1_error: bool,
@@ -14,10 +14,116 @@ pub struct SentCanData {
     pub status: Vec<(usize, u8)>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SentDiagnosticSource {
+    T1,
+    T2,
+    S,
+}
+
+impl SentDiagnosticSource {
+    pub const ALL: [Self; 3] = [Self::T1, Self::T2, Self::S];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::T1 => 0,
+            Self::T2 => 1,
+            Self::S => 2,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::T1 => "T1",
+            Self::T2 => "T2",
+            Self::S => "S",
+        }
+    }
+
+    pub fn alarm_id(self) -> &'static str {
+        match self {
+            Self::T1 => "sent_diag_t1",
+            Self::T2 => "sent_diag_t2",
+            Self::S => "sent_diag_s",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SentCanDiagnostic {
+    pub source: SentDiagnosticSource,
+    pub code: u8,
+}
+
+impl SentCanDiagnostic {
+    pub fn has_fault(self) -> bool {
+        // Bit 7 selects the channel; it is not itself a fault flag.
+        self.code & 0x7F != 0
+    }
+
+    pub fn channel(self) -> &'static str {
+        if self.code & 0x80 == 0 { "A" } else { "B" }
+    }
+
+    pub fn common_code(self) -> u8 {
+        (self.code >> 4) & 0x07
+    }
+
+    pub fn channel_code(self) -> u8 {
+        self.code & 0x0F
+    }
+
+    pub fn common_error(self) -> &'static str {
+        match self.common_code() {
+            0 => "无共同错误",
+            1 => "激励振幅过低 (ERR_LC_AMPL)",
+            2 => "激励振荡频率超范围 (ERR_LC_FREQ)",
+            3 => "感应信号短路 (ERR_IN_FAIL)",
+            _ => "保留/未知共同错误",
+        }
+    }
+
+    pub fn channel_error(self) -> &'static str {
+        match self.channel_code() {
+            0 => "无通道错误",
+            1 => "AGC 增益过大 (ERR_GAIN_OVF)",
+            2 => "转子（感应信号）幅值过低 (ERR_AROT_TOO_LOW)",
+            3 => "残余偏移过高 (ERR_OFS_TOO_HIGH)",
+            4 => "AGC 偏移补偿码超范围 (ERR_AGC_OFS_OOR)",
+            5 => "系统误差过大 (ERR_SYS_ERR)",
+            6 => "ADC 溢出 (ERR_ADC_CLP)",
+            7 => "Range 超范围 (ERR_RNG_OOR)",
+            _ => "保留/未知通道错误",
+        }
+    }
+}
+
+/// Byte 0 selects the source; byte 1 is the latest ID=0 short-serial data.
+/// Require two bytes so 0x102 axis frames (four or more bytes) stay unambiguous.
+pub fn decode_sent_diagnostic(
+    is_tx: bool,
+    identifier: u32,
+    data: &[u8],
+) -> Option<SentCanDiagnostic> {
+    if is_tx || data.len() != 2 {
+        return None;
+    }
+    let source = match (identifier, data[0]) {
+        (0x102, 1) => SentDiagnosticSource::T1,
+        (0x101, 2) => SentDiagnosticSource::T2,
+        (0x101, 3) => SentDiagnosticSource::S,
+        _ => return None,
+    };
+    Some(SentCanDiagnostic {
+        source,
+        code: data[1],
+    })
+}
+
 /// Decode values and fault status together, selecting exactly one format by CAN ID.
 /// IDs 0x001/0x002 carry raw SENT values and MCU-evaluated faults in byte 13.
 pub fn decode_sent_data(is_tx: bool, identifier: u32, data: &[u8]) -> Option<SentCanData> {
-    if is_tx {
+    if is_tx || matches!(identifier, 0x101 | 0x102) {
         return None;
     }
     if identifier == 0x003 {
@@ -29,11 +135,12 @@ pub fn decode_sent_data(is_tx: bool, identifier: u32, data: &[u8]) -> Option<Sen
             status: vec![(0, data[33]), (1, data[9]), (2, data[53])],
         });
     }
-    if identifier == 1 {
-        return decode_sent_1(data);
-    }
-    if identifier == 2 {
-        return decode_sent_2(data);
+    if matches!(identifier, 1 | 2) {
+        let payload = data.first_chunk::<16>()?;
+        return match identifier {
+            1 => decode_sent_1(payload),
+            _ => decode_sent_2(payload),
+        };
     }
     Some(SentCanData {
         values: read_sent_values(data)?.to_vec(),
@@ -51,11 +158,7 @@ fn read_sent_values(data: &[u8]) -> Option<[(usize, f64); 5]> {
     ])
 }
 
-fn decode_sent_1(data: &[u8]) -> Option<SentCanData> {
-    // Require the complete 16-byte realtime layout, including reserved bytes.
-    if data.len() < 16 {
-        return None;
-    }
+fn decode_sent_1(data: &[u8; 16]) -> Option<SentCanData> {
     match data[0] {
         2 if data[2] & 0x02 != 0 => {
             let t2_angle = read_u16_le(data, 6)?;
@@ -82,8 +185,8 @@ fn decode_sent_1(data: &[u8]) -> Option<SentCanData> {
     }
 }
 
-fn decode_sent_2(data: &[u8]) -> Option<SentCanData> {
-    if data.len() < 16 || data[0] != 1 || data[2] & 0x01 == 0 {
+fn decode_sent_2(data: &[u8; 16]) -> Option<SentCanData> {
+    if data[0] != 1 || data[2] & 0x01 == 0 {
         return None;
     }
     let t1_angle = read_u16_le(data, 6)?;
@@ -156,6 +259,88 @@ fn read_u16_le(data: &[u8], offset: usize) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_frames_map_sources_and_validate_the_two_byte_layout() {
+        for (identifier, source, expected) in [
+            (0x102, 1, SentDiagnosticSource::T1),
+            (0x101, 2, SentDiagnosticSource::T2),
+            (0x101, 3, SentDiagnosticSource::S),
+        ] {
+            let data = [source, 0xA6];
+            let decoded = decode_sent_diagnostic(false, identifier, &data).unwrap();
+            assert_eq!(decoded.source, expected);
+            assert_eq!(decoded.code, 0xA6);
+            assert!(decode_sent_diagnostic(true, identifier, &data).is_none());
+            assert!(decode_sent_data(false, identifier, &data).is_none());
+            assert!(decode_axis_sample(identifier, &data).is_none());
+            for len in [0, 1, 3, 4, 8, 64] {
+                let mut padded = [0; 64];
+                padded[..2].copy_from_slice(&data);
+                assert!(decode_sent_diagnostic(false, identifier, &padded[..len]).is_none());
+                assert!(decode_sent_data(false, identifier, &padded[..len]).is_none());
+            }
+        }
+        for (identifier, source) in [
+            (0x102, 0),
+            (0x102, 2),
+            (0x102, 3),
+            (0x101, 0),
+            (0x101, 1),
+            (0x101, 4),
+            (0x100, 1),
+            (0x003, 1),
+        ] {
+            assert!(decode_sent_diagnostic(false, identifier, &[source, 1]).is_none());
+        }
+    }
+
+    #[test]
+    fn diagnostic_codes_decode_channel_common_and_channel_errors() {
+        let diagnostic = |code| SentCanDiagnostic {
+            source: SentDiagnosticSource::T1,
+            code,
+        };
+        for code in [0x00, 0x80] {
+            assert!(!diagnostic(code).has_fault());
+            assert_eq!(diagnostic(code).common_error(), "无共同错误");
+            assert_eq!(diagnostic(code).channel_error(), "无通道错误");
+        }
+        for (code, symbol) in [
+            (0x10, "ERR_LC_AMPL"),
+            (0x20, "ERR_LC_FREQ"),
+            (0x30, "ERR_IN_FAIL"),
+        ] {
+            let a = diagnostic(code);
+            let b = diagnostic(code | 0x80);
+            assert!(a.has_fault());
+            assert_eq!(a.channel(), "A");
+            assert_eq!(b.channel(), "B");
+            assert!(a.common_error().contains(symbol));
+            assert_eq!(a.common_error(), b.common_error());
+            assert_eq!(a.channel_code(), 0);
+        }
+        for (code, symbol) in [
+            (1, "ERR_GAIN_OVF"),
+            (2, "ERR_AROT_TOO_LOW"),
+            (3, "ERR_OFS_TOO_HIGH"),
+            (4, "ERR_AGC_OFS_OOR"),
+            (5, "ERR_SYS_ERR"),
+            (6, "ERR_ADC_CLP"),
+            (7, "ERR_RNG_OOR"),
+        ] {
+            let decoded = diagnostic(code | 0xA0);
+            assert_eq!(decoded.channel(), "B");
+            assert_eq!(decoded.common_code(), 2);
+            assert!(decoded.channel_error().contains(symbol));
+        }
+        let unknown = diagnostic(0xFF);
+        assert!(unknown.has_fault());
+        assert_eq!(unknown.common_code(), 7);
+        assert_eq!(unknown.channel_code(), 15);
+        assert!(unknown.common_error().contains("未知"));
+        assert!(unknown.channel_error().contains("未知"));
+    }
 
     #[test]
     fn full_sent_frame_uses_float_layout_and_independent_status_bytes() {
