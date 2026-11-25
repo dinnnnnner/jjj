@@ -248,20 +248,26 @@ mod tests {
             device_id: format!("can://TC1016:ch{channel}"),
             alarm_id: format!("sent_status_{part}"),
             level: AlarmLevel::Critical,
-            message: "status=0x80".to_string(),
+            message: "status=0x01".to_string(),
             raised_at: std::time::SystemTime::UNIX_EPOCH,
             cleared,
         };
         app.apply_alarm_snapshot(crate::AlarmSnapshot {
             epoch: uuid::Uuid::nil(),
             revision: 5,
-            alarms: vec![event("t1", 0, false), event("s", 1, false)],
+            alarms: vec![
+                event("angle_t1", 0, false),
+                event("torque_t1", 0, false),
+                event("s", 1, false),
+            ],
         });
-        assert!(app.sent_status_alarm("sent_status_t1").is_some());
-        assert!(app.sent_status_alarm("sent_status_t2").is_none());
+        assert!(app.sent_status_alarm("sent_status_angle_t1").is_some());
+        assert!(app.sent_status_alarm("sent_status_torque_t1").is_some());
+        assert!(app.sent_status_alarm("sent_status_angle_t2").is_none());
+        assert!(app.sent_status_alarm("sent_status_torque_t2").is_none());
         assert!(app.sent_status_alarm("sent_status_s").is_some());
 
-        // Draw the actual lamp window; two faults must paint two red lamps and one green lamp.
+        // Draw the five lamps: three faults must paint three red and two green.
         let ctx = eframe::egui::Context::default();
         let mut input = eframe::egui::RawInput {
             time: Some(0.0),
@@ -289,22 +295,23 @@ mod tests {
                 .iter()
                 .filter(|&&color| color == eframe::egui::Color32::from_rgb(220, 64, 52))
                 .count(),
-            2
+            3
         );
         assert_eq!(
             lamps
                 .iter()
                 .filter(|&&color| color == eframe::egui::Color32::from_rgb(64, 170, 92))
                 .count(),
-            1
+            2
         );
 
         app.apply_alarm(crate::AlarmUpdate {
             epoch: uuid::Uuid::nil(),
             revision: 6,
-            event: event("t1", 0, true),
+            event: event("angle_t1", 0, true),
         });
-        assert!(app.sent_status_alarm("sent_status_t1").is_none());
+        assert!(app.sent_status_alarm("sent_status_angle_t1").is_none());
+        assert!(app.sent_status_alarm("sent_status_torque_t1").is_some());
         assert!(app.sent_status_alarm("sent_status_s").is_some());
         app.apply_alarm_snapshot(crate::AlarmSnapshot {
             epoch: uuid::Uuid::nil(),
@@ -317,12 +324,162 @@ mod tests {
         let record = crate::AlarmRecordRow {
             ts_ms: 0,
             device_id: "can://TC1016:ch0".into(),
-            alarm_id: "sent_status_t1".into(),
+            alarm_id: "sent_status_angle_t1".into(),
             level: "critical".into(),
             message: "status=0x00".into(),
             cleared: true,
         };
         assert_eq!(UiClientApp::alarm_record_groups(&record), "SENT T1");
+        for (alarm_id, group) in [
+            ("sent_status_torque_t1", "SENT T1"),
+            ("sent_status_angle_t2", "SENT T2"),
+            ("sent_status_torque_t2", "SENT T2"),
+            ("sent_status_t1", "SENT T1"),
+        ] {
+            let record = crate::AlarmRecordRow {
+                alarm_id: alarm_id.into(),
+                ..record.clone()
+            };
+            assert_eq!(UiClientApp::alarm_record_groups(&record), group);
+        }
+    }
+
+    #[test]
+    fn diagnostic_ui_follows_snapshots_updates_and_independent_clears() {
+        use demo2::protocol::can_data::SentDiagnosticSource;
+        let mut app = app();
+        app.selected_view = crate::TestSignalView::Sent;
+        let event = |part: &str, channel: u8, raw: &str| AlarmEvent {
+            device_id: format!("can://TC1016:ch{channel}"),
+            alarm_id: format!("sent_diag_{part}"),
+            level: AlarmLevel::Critical,
+            message: format!("CAN SENT diagnostic raw={raw}, short serial"),
+            raised_at: std::time::SystemTime::UNIX_EPOCH,
+            cleared: false,
+        };
+        app.apply_alarm_snapshot(crate::AlarmSnapshot {
+            epoch: uuid::Uuid::nil(),
+            revision: 1,
+            alarms: vec![
+                event("t1", 1, "0x26"),
+                event("t1", 0, "0x91"),
+                event("s", 0, "0xFF"),
+            ],
+        });
+        let t1 = app.sent_diagnostic_alarms(SentDiagnosticSource::T1);
+        assert_eq!(t1.len(), 2);
+        assert!(t1[0].event.device_id.ends_with(":ch0"));
+        let details = UiClientApp::sent_diagnostic_details(&t1[0].event).unwrap();
+        assert_eq!(details.code, 0x91);
+        assert_eq!(details.channel(), "B");
+        assert!(details.common_error().contains("ERR_LC_AMPL"));
+        assert!(
+            app.sent_diagnostic_alarms(SentDiagnosticSource::T2)
+                .is_empty()
+        );
+        assert!(app.sent_alarm_indicator().is_some());
+
+        // Render actual egui widgets and verify the decoded fault details are visible.
+        let ctx = eframe::egui::Context::default();
+        let mut input = eframe::egui::RawInput {
+            time: Some(0.0),
+            screen_rect: Some(eframe::egui::Rect::from_min_size(
+                eframe::egui::Pos2::ZERO,
+                eframe::egui::vec2(1700.0, 1100.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input.clone(), |ctx| app.draw_sent_diagnostics(ctx));
+        input.time = Some(1.0);
+        let output = ctx.run(input, |ctx| app.draw_sent_diagnostics(ctx));
+        fn collect_text(shape: &eframe::egui::epaint::Shape, text: &mut String) {
+            match shape {
+                eframe::egui::epaint::Shape::Text(shape) => {
+                    text.push_str(&shape.galley.job.text);
+                    text.push('\n');
+                }
+                eframe::egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut text = String::new();
+        for shape in &output.shapes {
+            collect_text(&shape.shape, &mut text);
+        }
+        for expected in [
+            "T1",
+            "T2",
+            "S",
+            "0x91",
+            "ERR_LC_AMPL",
+            "ERR_GAIN_OVF",
+            "ERR_ADC_CLP",
+            "0xFF",
+            "未知",
+        ] {
+            assert!(
+                text.contains(expected),
+                "missing diagnostic UI text: {expected}"
+            );
+        }
+        app.apply_alarm(crate::AlarmUpdate {
+            epoch: uuid::Uuid::nil(),
+            revision: 2,
+            event: AlarmEvent {
+                cleared: true,
+                ..event("t1", 0, "0x00")
+            },
+        });
+        assert_eq!(
+            app.sent_diagnostic_alarms(SentDiagnosticSource::T1).len(),
+            1
+        );
+        assert_eq!(app.sent_diagnostic_alarms(SentDiagnosticSource::S).len(), 1);
+        let count = app.total_alarm_count;
+        app.apply_alarm(crate::AlarmUpdate {
+            epoch: uuid::Uuid::nil(),
+            revision: 3,
+            event: event("t1", 1, "0xA7"),
+        });
+        assert_eq!(app.total_alarm_count, count); // Updating a code is not a new active alarm.
+        assert_eq!(
+            UiClientApp::sent_diagnostic_details(
+                &app.sent_diagnostic_alarms(SentDiagnosticSource::T1)[0].event
+            )
+            .unwrap()
+            .code,
+            0xA7
+        );
+        app.apply_alarm_snapshot(crate::AlarmSnapshot {
+            epoch: uuid::Uuid::nil(),
+            revision: 4,
+            alarms: vec![],
+        });
+        assert!(
+            app.sent_diagnostic_alarms(SentDiagnosticSource::T1)
+                .is_empty()
+        );
+        assert!(
+            app.sent_diagnostic_alarms(SentDiagnosticSource::S)
+                .is_empty()
+        );
+        assert!(app.sent_alarm_indicator().is_none());
+        assert!(UiClientApp::sent_diagnostic_details(&event("t2", 0, "invalid")).is_none());
+        for (part, group) in [("t1", "SENT T1"), ("t2", "SENT T2"), ("s", "SENT S")] {
+            let record = crate::AlarmRecordRow {
+                ts_ms: 0,
+                device_id: "can://TC1016:ch0".into(),
+                alarm_id: format!("sent_diag_{part}"),
+                level: "Critical".into(),
+                message: "raw=0x00".into(),
+                cleared: true,
+            };
+            assert_eq!(UiClientApp::alarm_record_groups(&record), group);
+        }
     }
 
     #[test]

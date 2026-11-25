@@ -12,13 +12,15 @@ use super::series::SensorSeries;
 
 pub(crate) struct UiClientState {
     pub(crate) status: String,
+    pub(crate) fps_window_started_at: Option<Instant>,
+    pub(crate) fps_frame_count: u32,
+    pub(crate) fps: Option<f64>,
     pub(crate) source_series: HashMap<(String, TestSignalView, usize), SensorSeries>,
     pub(crate) selected_devices: HashMap<TestSignalView, String>,
     pub(crate) view_initialized: bool,
     pub(crate) total_samples: u64,
     pub(crate) last_req: u64,
     pub(crate) realtime_downsampling_enabled: bool,
-    pub(crate) can_self_test_counter: u8,
     pub(crate) signal_processor: SignalProcessor,
     pub(crate) derived_signals: HashMap<(String, String), SensorSeries>,
     pub(crate) selected_view: TestSignalView,
@@ -48,13 +50,15 @@ impl UiClientState {
     pub(crate) fn new(pg_dsn: String, max_alarm_history: usize) -> Self {
         Self {
             status: "starting...".to_string(),
+            fps_window_started_at: None,
+            fps_frame_count: 0,
+            fps: None,
             source_series: HashMap::new(),
             selected_devices: HashMap::new(),
             view_initialized: false,
             total_samples: 0,
             last_req: 0,
             realtime_downsampling_enabled: true,
-            can_self_test_counter: 0,
             signal_processor: SignalProcessor::new(default_signal_specs(SENSOR_COUNT)),
             derived_signals: HashMap::new(),
             selected_view: TestSignalView::Sent,

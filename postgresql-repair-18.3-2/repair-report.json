@@ -1,0 +1,219 @@
+{
+  "source": "https://get.enterprisedb.com/postgresql/postgresql-18.3-2-windows-x64-binaries.zip",
+  "restored": [
+    {
+      "path": "D:\\postgresql\\bin\\clusterdb.exe",
+      "sha256": "8db4f24d8d2fa7db719eb4b2f4a73755241bd34fc1d379b48a4c8b4f9f6ad29a"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\createdb.exe",
+      "sha256": "2831a8153c7a1b63be8c15bd7f027012708c3e8b1834bd727e65d8a5bcc65968"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\createuser.exe",
+      "sha256": "c67ee1c096b8fe75340b8e82c2e01970ad6e9b8f681cd1c4043bf2535a39498b"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\dropdb.exe",
+      "sha256": "7187cb8fe8c75c92369f24f79bdc4557988b33da40d9d3742768c6f2f3440a8e"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\dropuser.exe",
+      "sha256": "dbdd3f61d925c80eee6c64861abffe22484933fc8cd1596e62ce71e9a6e6988c"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\icuio77.dll",
+      "sha256": "827a70dbcc798da04326d5e38a23c6acfc85620db6d2a7c7d9a1cfbb3f8d2e34"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\initdb.exe",
+      "sha256": "3322993e63f66b3b1f3652e884008213a7010020a81658f20b79c0749db8b67b"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\libecpg_compat.dll",
+      "sha256": "4da0e73dd31fe4a494218a7811c5c2d48421a3badbca9beed53ff57acf9d6aae"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\libecpg.dll",
+      "sha256": "e91331e91282662d57e1f58fb2cec8651dd939740a2da7cb454418562f7f1eb7"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\libpgtypes.dll",
+      "sha256": "79f2dfcd9da024e3043aee3c1e6df1bc2dffea99fdc107e884bca3036050352d"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\oid2name.exe",
+      "sha256": "fd0e80c08b8f91ff6a3d7dece4f7edc7fc0d457c8cf7cfb009b72916799cfd17"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_amcheck.exe",
+      "sha256": "7cf032a7f0f7cde2cb8827b5af45429cccd018bf493c095c298aea8e69ed5095"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_archivecleanup.exe",
+      "sha256": "85038974883aef5a93f41705120097ae4ea2b96382640de31ab8d9a11c34b508"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_checksums.exe",
+      "sha256": "d3b7cd5a5ad2d82b5758d1ba9d7eb93ce53eed38f437f24ce664a6b6514d5bfb"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_combinebackup.exe",
+      "sha256": "383e155cee56cc051aeb7fadae3c97b80c53b7cb2480290b14a58114a172b75f"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_config.exe",
+      "sha256": "07ac63e19ee8c7afbd9d4313df1e3997669ef805c534a2ffc24de7c0dae4768f"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_controldata.exe",
+      "sha256": "11a088351eefdf29172a780fc8cb18b6bba43beebfdb98ca8c59d87a036384ee"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_createsubscriber.exe",
+      "sha256": "c94a390f5d6bf6aabaafe1df0b6276e46288e23f69bfaddb419601401ec4bef6"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_ctl.exe",
+      "sha256": "c7efbdc502a62f6f38bfdfb1ae865de779d101cca531e807ba31d71e53676502"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_isready.exe",
+      "sha256": "a318b25b6b4abf63e77aa403ba97bd5e15ae7247336296f17188ecf3e2355e6c"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_receivewal.exe",
+      "sha256": "2cf560c2aac376af8aab21c6ae789c23a9357ee7687df2c83ce36caaaf8b1ced"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_recvlogical.exe",
+      "sha256": "902b08ac347aeffaa15c9677a0a9328db0f2b80070c2bf9a6fdb7d92aa5e5238"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_resetwal.exe",
+      "sha256": "e85d2dac0e36531d9895891d8f2f765d58fe9a22ce3ef244355672e4648eb7a9"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_rewind.exe",
+      "sha256": "5bdf6d39c22fbac8d74540ecdaf23171d06a081a908c8c59535ca8462dfed993"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_test_fsync.exe",
+      "sha256": "d242f8e60d6c571122343dfd683e6e1c716de666b05f10409626f140a537abc7"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_test_timing.exe",
+      "sha256": "aaa2c29321bc0b39260876967d07f2138b48aa22e1bb46d7d66897e5523fedc7"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_verifybackup.exe",
+      "sha256": "5fa16f4bc46d370a08d772c55dc0124a3b732a951d1a7cd1d1d8dd92645cc969"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_waldump.exe",
+      "sha256": "28ae7ebbaf50e8aa53f83bcc6e6518bbf53bb893ef89cb212cc2bca423fbc1f6"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pg_walsummary.exe",
+      "sha256": "2877782aef4a1f5b42d19677e5adf4e15e1f1a75180d12ebb82cd9db6bb7e643"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\pgbench.exe",
+      "sha256": "376658b61b02366e8c97eee6daf15e85793221b7523e3905fdf59587e9ed8e1d"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\reindexdb.exe",
+      "sha256": "3bde25a50913f99be70020b61041c86bd50db60c89e32e2f384c02f91283a536"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\test_cloexec.exe",
+      "sha256": "cd63ee7c2ecede5af11257c3f53302e97b2910d367e0361d96162954c7a0664f"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\testplug.dll",
+      "sha256": "fcb8ba269e6e3bf099fedcb60abb3a822d426dbff53efa6780a2cd3901c98ca3"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\vacuumdb.exe",
+      "sha256": "e54c1894188bf9515178bafe829355e0ace615074692d1487d0401a19a60cdfe"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\vacuumlo.exe",
+      "sha256": "5421bb3e1226e5150f32ba1e459f060b17d14a611b67c47f0d2dc33f47a84c2d"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\wxbase329u_net_vc_x64_custom.dll",
+      "sha256": "b7c56770a02cb2a8c2c351c0cb49b38df6af883f0a291bc415525b0beeb40969"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\wxbase329u_vc_x64_custom.dll",
+      "sha256": "dd3ca0a6d00b5c00230b86feaa11254040e323647865837a54382f3b9f688a24"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\wxbase329u_xml_vc_x64_custom.dll",
+      "sha256": "2102bebc028a25b412db0e60006e2137580deea71259ac01486b5c7ce4e1d8d8"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\wxmsw329u_adv_vc_x64_custom.dll",
+      "sha256": "3e3ab16b8ef47edfb4b8c7c3a1de4e059b72878ae9e7520211ef0dfedd11a700"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\wxmsw329u_aui_vc_x64_custom.dll",
+      "sha256": "f0d1789aae74354e3f7c85e2bfd409f694669847759c4e6a9873ab1900bcdd0e"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\wxmsw329u_core_vc_x64_custom.dll",
+      "sha256": "3d751fc3233676f547e9421818a22c05fff5acdf9e5dae11e0266d95e2201698"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\wxmsw329u_html_vc_x64_custom.dll",
+      "sha256": "861d0bdc3f244f623d9350cb397a68a0726c715c19f20dce025f1c9ef656e7d5"
+    },
+    {
+      "path": "D:\\postgresql\\bin\\wxmsw329u_xrc_vc_x64_custom.dll",
+      "sha256": "8cdd5198ea8c6aa0c5fb8c3f63b22b0c634a2a5c62870ebe31c719202a425006"
+    },
+    {
+      "path": "D:\\postgresql\\include\\gettext-po.h",
+      "sha256": "dd404f42d2f404f09b7ac97c599f44ff0baec49ee8a4227d91623478320fa7fe"
+    },
+    {
+      "path": "D:\\postgresql\\include\\gettext.h",
+      "sha256": "6c2ef09bd56886cb2bcafaea7678c7d4dbe6d3af9a4e863d82f56d3465130b81"
+    },
+    {
+      "path": "D:\\postgresql\\lib\\wxbase32u_net.lib",
+      "sha256": "dcf7f4385c4dce2f1502ec7ba22b93cc9140931688e27a0f7d5e35ffb12cb4cd"
+    },
+    {
+      "path": "D:\\postgresql\\lib\\wxbase32u_xml.lib",
+      "sha256": "f9368306023e35a5404c11f1a2633efb94b17467eb0aa6ec0d2af6c93dae139a"
+    },
+    {
+      "path": "D:\\postgresql\\lib\\wxbase32u.lib",
+      "sha256": "6cd5b1ce59e6c9afbbc9f20960c53dd4628fa8303f21a9b2114c5951a8fe64af"
+    },
+    {
+      "path": "D:\\postgresql\\lib\\wxmsw32u_adv.lib",
+      "sha256": "add51766b447332ccffde13c2a53792bd9529f4fc1888ec0ba0cb88f55db306f"
+    },
+    {
+      "path": "D:\\postgresql\\lib\\wxmsw32u_aui.lib",
+      "sha256": "dd7340312a87097a6e70a309f5490b0420c92c831634348d830ea3dbe5ed9900"
+    },
+    {
+      "path": "D:\\postgresql\\lib\\wxmsw32u_core.lib",
+      "sha256": "f19aee8c40628dbca4079d912995f5830fab9c3ad9588cf32f84d5bcc0e3afdf"
+    },
+    {
+      "path": "D:\\postgresql\\lib\\wxmsw32u_html.lib",
+      "sha256": "5e9bbefe09f4d2cacc80bf75fa4bf7211429b77954a8cd3f7ee7c30f47989b6a"
+    },
+    {
+      "path": "D:\\postgresql\\lib\\wxmsw32u_xrc.lib",
+      "sha256": "d32cc4b58283698d0254d0e7e168afe73504b9263926329c4de16e68501bc6de"
+    }
+  ],
+  "existing_files_overwritten": false,
+  "data_directory_modified": false
+}

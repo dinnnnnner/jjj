@@ -1,10 +1,12 @@
 pub mod alarm;
 pub mod config;
+pub mod diagnostics;
 pub mod events;
 pub mod feed;
 pub mod fonts;
 pub mod messages;
 pub mod models;
+pub mod presentmon;
 pub mod records;
 pub mod replay;
 pub mod runtime;
@@ -13,3 +15,4 @@ pub mod settings;
 pub mod state;
 pub mod time;
 pub mod view;
+pub mod vsync;

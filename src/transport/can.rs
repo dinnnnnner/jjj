@@ -191,9 +191,12 @@ impl CanFrame {
 }
 
 impl CanTxFrame {
-    pub fn new(channel: u8, identifier: u32, dlc: u8, data: [u8; 8]) -> Self {
+    pub fn new(channel: u8, identifier: u32, dlc: u8, data: impl AsRef<[u8]>) -> Self {
+        let data = data.as_ref();
+        let dlc = dlc.min(8);
+        let len = data.len().min(usize::from(dlc));
         let mut full_data = [0u8; 64];
-        full_data[..8].copy_from_slice(&data);
+        full_data[..len].copy_from_slice(&data[..len]);
         Self {
             channel,
             identifier,
@@ -398,6 +401,8 @@ impl CanTransport {
                 (api.tsapp_set_can_channel_count)(i32::from(max_channel) + 1)
             })?;
             for ch in &channels {
+                let (hardware_index, hardware_channel) =
+                    hardware_can_endpoint(self.config.hardware_subtype, ch.index);
                 check("tsapp_set_mapping_verbose", unsafe {
                     (api.tsapp_set_mapping_verbose)(
                         app_name.as_ptr(),
@@ -406,8 +411,8 @@ impl CanTransport {
                         hw_name.as_ptr(),
                         HW_TYPE_TS_USB_DEVICE,
                         self.config.hardware_subtype,
-                        0,
-                        i32::from(ch.index),
+                        hardware_index,
+                        hardware_channel,
                         1,
                     )
                 })?;
@@ -582,6 +587,15 @@ unsafe extern "system" fn on_canfd_event(_: *mut i32, frame: *const TLibCanFd) {
     }
 }
 
+fn hardware_can_endpoint(hardware_subtype: i32, channel: u8) -> (i32, i32) {
+    // Each TC1012 adapter exposes one CAN port.
+    if hardware_subtype == HW_SUBTYPE_TC1012 {
+        (i32::from(channel), 0)
+    } else {
+        (0, i32::from(channel))
+    }
+}
+
 fn resolve_tsmaster_bin(configured: Option<PathBuf>) -> PathBuf {
     if let Some(path) = configured {
         return path;
@@ -656,4 +670,59 @@ fn unregister_callback_sender(id: u64) -> Result<(), CanTransportError> {
     let mut guard = slot.lock().map_err(|_| CanTransportError::LockPoisoned)?;
     guard.retain(|(existing_id, _)| *existing_id != id);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channels_select_tc1012_adapters_or_tc1016_ports() {
+        assert_eq!(hardware_can_endpoint(HW_SUBTYPE_TC1012, 0), (0, 0));
+        assert_eq!(hardware_can_endpoint(HW_SUBTYPE_TC1012, 1), (1, 0));
+        for channel in 0..4 {
+            assert_eq!(
+                hardware_can_endpoint(HW_SUBTYPE_TC1016, channel),
+                (0, i32::from(channel))
+            );
+        }
+    }
+
+    #[test]
+    fn classic_tx_preserves_five_and_eight_byte_payloads() {
+        let short_data = [0xAA, 0x55, 0x06, 0x55, 0xAA];
+        let frame = CanTxFrame::new(0, 0x048, 5, short_data);
+        assert_eq!(frame.dlc, 5);
+        assert_eq!(&frame.data[..5], &short_data);
+        assert!(frame.data[5..].iter().all(|&byte| byte == 0));
+        let raw = frame.to_raw();
+        let raw_dlc = raw.dlc;
+        let raw_data = raw.data;
+        assert_eq!(raw_dlc, 5);
+        assert_eq!(raw_data, [0xAA, 0x55, 0x06, 0x55, 0xAA, 0, 0, 0]);
+
+        let full_data = [0xA5, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+        let raw = CanTxFrame::new(0, 0x123, 8, full_data).to_raw();
+        let raw_data = raw.data;
+        assert_eq!(raw_data, full_data);
+    }
+
+    #[test]
+    fn classic_tx_bounds_payload_and_pads_missing_bytes() {
+        let frame = CanTxFrame::new(0, 0x123, 3, vec![1, 2, 3, 4, 5]);
+        assert_eq!(frame.dlc, 3);
+        assert_eq!(&frame.data[..8], &[1, 2, 3, 0, 0, 0, 0, 0]);
+
+        let frame = CanTxFrame::new(0, 0x123, 8, &[1, 2][..]);
+        assert_eq!(&frame.data[..8], &[1, 2, 0, 0, 0, 0, 0, 0]);
+
+        let frame = CanTxFrame::new(0, 0x123, u8::MAX, [1; 64]);
+        assert_eq!(frame.dlc, 8);
+        assert_eq!(&frame.data[..8], &[1; 8]);
+        assert!(frame.data[8..].iter().all(|&byte| byte == 0));
+
+        let frame = CanTxFrame::new(0, 0x123, 0, [1; 8]);
+        assert_eq!(frame.dlc, 0);
+        assert!(frame.data.iter().all(|&byte| byte == 0));
+    }
 }

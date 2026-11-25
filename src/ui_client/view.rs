@@ -1,5 +1,6 @@
 use crate::*;
 use demo2::domain::AlarmLevel;
+use std::time::Instant;
 
 impl UiClientApp {
     pub(crate) fn sensor_label(&self, sensor_id: usize) -> String {
@@ -189,6 +190,7 @@ impl UiClientApp {
         self.active_alarms.values().find(|item| {
             item.event.alarm_id.starts_with("sent_error_")
                 || item.event.alarm_id.starts_with("sent_status_")
+                || item.event.alarm_id.starts_with("sent_diag_")
         })
     }
 
@@ -215,7 +217,7 @@ impl UiClientApp {
                         "OK",
                         egui::Color32::from_rgb(64, 170, 92),
                         "no SENT alarm".to_string(),
-                        "waiting for CAN 0x003 status...".to_string(),
+                        "waiting for SENT fault or diagnostic frames...".to_string(),
                     ),
                 };
 
@@ -230,9 +232,14 @@ impl UiClientApp {
     }
 
     pub(crate) fn sent_status_alarm(&self, alarm_id: &str) -> Option<&AlarmViewItem> {
+        let legacy_id = match alarm_id {
+            "sent_status_angle_t1" | "sent_status_torque_t1" => "sent_status_t1",
+            "sent_status_angle_t2" | "sent_status_torque_t2" => "sent_status_t2",
+            _ => alarm_id,
+        };
         self.active_alarms
             .values()
-            .filter(|item| item.event.alarm_id == alarm_id)
+            .filter(|item| item.event.alarm_id == alarm_id || item.event.alarm_id == legacy_id)
             .min_by(|left, right| left.event.device_id.cmp(&right.event.device_id))
     }
 
@@ -241,14 +248,18 @@ impl UiClientApp {
             return;
         }
         egui::Window::new("CAN SENT 状态")
+            // Keep status alarms visible above movable signal/settings windows.
+            .order(egui::Order::Foreground)
             .resizable(false)
             .collapsible(false)
             .default_pos(egui::pos2(940.0, 40.0))
-            .fixed_size(egui::vec2(280.0, 90.0))
+            .fixed_size(egui::vec2(280.0, 140.0))
             .show(ctx, |ui| {
                 for (label, alarm_id) in [
-                    ("T1 状态", "sent_status_t1"),
-                    ("T2 状态", "sent_status_t2"),
+                    ("T1 角度", "sent_status_angle_t1"),
+                    ("T1 扭矩", "sent_status_torque_t1"),
+                    ("T2 角度", "sent_status_angle_t2"),
+                    ("T2 扭矩", "sent_status_torque_t2"),
                     ("S 状态", "sent_status_s"),
                 ] {
                     let alarm = self.sent_status_alarm(alarm_id);
@@ -271,7 +282,6 @@ impl UiClientApp {
                         ui.colored_label(color, if alarm.is_some() { "故障" } else { "正常" });
                     });
                 }
-                ui.small("任一 CAN 通道故障时亮红灯");
             });
     }
 
@@ -1017,7 +1027,7 @@ impl UiClientApp {
         painter.rect_stroke(
             rect,
             4.0,
-            egui::Stroke::new(1.0, egui::Color32::DARK_GRAY),
+            egui::Stroke::new(1.0_f32, egui::Color32::DARK_GRAY),
             egui::StrokeKind::Outside,
         );
 
@@ -1069,7 +1079,7 @@ impl UiClientApp {
             let color = egui::Color32::from_rgb(220, 64, 52);
             painter.line_segment(
                 [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                egui::Stroke::new(1.1, color),
+                egui::Stroke::new(1.1_f32, color),
             );
             painter.text(
                 egui::pos2(rect.right() - 4.0, y - 2.0),
@@ -1105,7 +1115,7 @@ impl UiClientApp {
                 if segment.len() >= 2 {
                     painter.add(egui::Shape::line(
                         std::mem::take(&mut segment),
-                        egui::Stroke::new(1.6, egui::Color32::LIGHT_GREEN),
+                        egui::Stroke::new(1.6_f32, egui::Color32::LIGHT_GREEN),
                     ));
                 } else {
                     segment.clear();
@@ -1118,7 +1128,7 @@ impl UiClientApp {
         if segment.len() >= 2 {
             painter.add(egui::Shape::line(
                 segment,
-                egui::Stroke::new(1.6, egui::Color32::LIGHT_GREEN),
+                egui::Stroke::new(1.6_f32, egui::Color32::LIGHT_GREEN),
             ));
         }
 
@@ -1147,49 +1157,72 @@ impl UiClientApp {
                 (p.x + 8.0).clamp(rect.left() + 6.0, rect.right() - 70.0),
                 (p.y - 8.0).clamp(rect.top() + 16.0, rect.bottom() - 6.0),
             );
-            painter.line_segment([p, label_pos], egui::Stroke::new(1.0, egui::Color32::GOLD));
+            painter.line_segment(
+                [p, label_pos],
+                egui::Stroke::new(1.0_f32, egui::Color32::GOLD),
+            );
             painter.text(
                 label_pos,
                 egui::Align2::LEFT_BOTTOM,
                 format!("{:.3}", last[1]),
                 egui::FontId::proportional(11.0),
-                egui::Color32::YELLOW,
+                egui::Color32::from_rgb(190, 40, 35),
             );
         }
     }
 
-    fn send_can_self_test(&mut self) {
-        self.can_self_test_counter = self.can_self_test_counter.wrapping_add(1);
-        let data = SELF_TEST_CAN_DATA;
-        let frame = CanTxFrame::new(0, SELF_TEST_CAN_ID, SELF_TEST_CAN_DLC, data);
-        match enqueue_can_tx(frame) {
-            Ok(()) => {
-                let message = format!(
-                    "CAN self-test queued: id=0x{:X} dlc={} data={:02X?}，等待 collector 回报自检结果",
-                    SELF_TEST_CAN_ID, SELF_TEST_CAN_DLC, data
-                );
-                self.last_can_self_test_result = message.clone();
-                self.status = message;
-            }
-            Err(err) => {
-                let message = format!("CAN self-test failed: {err}");
-                self.last_can_self_test_result = message.clone();
-                self.status = message;
-            }
-        }
+    fn send_can_command(&mut self, command: CanCommand) {
+        let payload = serde_json::json!({"type": "can_command", "command": command});
+        self.status = match self.send_control_command(payload) {
+            Ok(()) => format!("CAN {command:?} 已加入采集器发送队列"),
+            Err(err) => format!("CAN {command:?} 失败: {err}"),
+        };
+        self.last_can_self_test_result = self.status.clone();
     }
 }
 
 impl eframe::App for UiClientApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let feed_backlog = self.drain_messages();
+        // Count each frame once, even when egui requests another layout pass.
+        if ctx.current_pass_index() == 0 {
+            let now = Instant::now();
+            if let Some(started_at) = self.fps_window_started_at {
+                self.fps_frame_count += 1;
+                let elapsed = now.duration_since(started_at).as_secs_f64();
+                if elapsed >= 1.0 {
+                    self.fps = Some(f64::from(self.fps_frame_count) / elapsed);
+                    self.fps_frame_count = 0;
+                    self.fps_window_started_at = Some(now);
+                }
+            } else {
+                self.fps_window_started_at = Some(now);
+            }
+        }
+        self.drain_messages();
         self.apply_ctrl_wheel_zoom(ctx);
 
         egui::TopBottomPanel::top("self_test_result_top")
             .resizable(false)
             .default_height(24.0)
             .show(ctx, |ui| {
-                ui.label(format!("最近自检结果: {}", self.last_can_self_test_result));
+                ui.horizontal(|ui| {
+                    ui.label(format!("最近自检结果: {}", self.last_can_self_test_result));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let displayed = self.display_monitor.snapshot();
+                        let display_text = match displayed.fps {
+                            Some(fps) => format!("Displayed FPS: {fps:.1}"),
+                            None => "Displayed FPS: --（悬停查看原因）".to_string(),
+                        };
+                        ui.monospace(display_text).on_hover_text(displayed.status);
+                        ui.separator();
+                        let text = match self.fps {
+                            Some(fps) => format!("UI FPS: {fps:.1}"),
+                            None => "UI FPS: --".to_string(),
+                        };
+                        ui.monospace(text)
+                            .on_hover_text("界面帧率，每秒更新一次；不是采样率或显示器刷新率。");
+                    });
+                });
             });
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
@@ -1199,7 +1232,7 @@ impl eframe::App for UiClientApp {
                 ui.colored_label(egui::Color32::RED, error);
             }
             ui.label("serial data path: serial -> collector_service -> ui_client");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("重排窗口并重置缩放").clicked() {
                     self.reset_layout();
                 }
@@ -1213,7 +1246,13 @@ impl eframe::App for UiClientApp {
                     self.dynamic_windows.clear();
                 }
                 if ui.button("CAN自检").clicked() {
-                    self.send_can_self_test();
+                    self.send_can_command(CanCommand::SelfTest);
+                }
+                if ui.button("start").clicked() {
+                    self.send_can_command(CanCommand::Start);
+                }
+                if ui.button("stop").clicked() {
+                    self.send_can_command(CanCommand::Stop);
                 }
                 if ui.button("CAN回放").clicked() {
                     self.open_can_replay();
@@ -1223,6 +1262,7 @@ impl eframe::App for UiClientApp {
                 }
                 ui.separator();
                 ui.checkbox(&mut self.realtime_downsampling_enabled, "实时曲线降采样");
+                self.vsync_control.ui(ui);
             });
             ui.horizontal(|ui| {
                 ui.label("Test signal");
@@ -1288,6 +1328,7 @@ impl eframe::App for UiClientApp {
         self.draw_demo_alarm_indicator(ctx);
         self.draw_sent_alarm_indicator(ctx);
         self.draw_sent_status_indicators(ctx);
+        self.draw_sent_diagnostics(ctx);
         self.draw_sent_jump_indicator(ctx);
         self.draw_sent_jump_threshold_panel(ctx);
         self.draw_sent_angle_jump_indicator(ctx);
@@ -1393,10 +1434,7 @@ impl eframe::App for UiClientApp {
             self.dynamic_windows.remove(idx);
         }
 
-        if feed_backlog {
-            ctx.request_repaint();
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(16));
-        }
+        // Keep drawing as fast as the backend allows, without a frame delay.
+        ctx.request_repaint();
     }
 }

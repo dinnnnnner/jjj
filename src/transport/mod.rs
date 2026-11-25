@@ -36,7 +36,7 @@ pub struct TcpTransport {
     stream: Option<TcpStream>,
     read_chunk: usize,
 }
-
+ 
 pub struct ConnectedTcpTransport {
     stream: Option<TcpStream>,
     read_chunk: usize,
@@ -400,33 +400,39 @@ impl Transport for ConnectedSerialTransport {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn cancelled_serial_read_delivers_bytes_on_the_next_poll() {
-        let (release, wait) = tokio::sync::oneshot::channel();
-        let mut pending = Some(tokio::spawn(async move {
-            wait.await.unwrap();
-            Ok((3, b"abc".to_vec()))
-        }));
-        let port = Arc::new(Mutex::new(None));
-        let mut bytes = BytesMut::new();
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(5),
-                serial_read_into(port.clone(), 16, &mut bytes, &mut pending)
-            )
-            .await
-            .is_err()
-        );
-        assert!(pending.is_some());
-        assert!(bytes.is_empty());
-        release.send(()).unwrap();
-        assert_eq!(
-            serial_read_into(port, 16, &mut bytes, &mut pending)
-                .await
-                .unwrap(),
-            3
-        );
-        assert_eq!(&bytes[..], b"abc");
-        assert!(pending.is_none());
+    #[test]
+    fn cancelled_serial_read_delivers_bytes_on_the_next_poll() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (release, wait) = tokio::sync::oneshot::channel();
+                let mut pending = Some(tokio::spawn(async move {
+                    wait.await.unwrap();
+                    Ok((3, b"abc".to_vec()))
+                }));
+                let port = Arc::new(Mutex::new(None));
+                let mut bytes = BytesMut::new();
+                assert!(
+                    tokio::time::timeout(
+                        Duration::from_millis(5),
+                        serial_read_into(port.clone(), 16, &mut bytes, &mut pending)
+                    )
+                    .await
+                    .is_err()
+                );
+                assert!(pending.is_some());
+                assert!(bytes.is_empty());
+                release.send(()).unwrap();
+                assert_eq!(
+                    serial_read_into(port, 16, &mut bytes, &mut pending)
+                        .await
+                        .unwrap(),
+                    3
+                );
+                assert_eq!(&bytes[..], b"abc");
+                assert!(pending.is_none());
+            });
     }
 }

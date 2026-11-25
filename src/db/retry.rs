@@ -103,28 +103,34 @@ mod tests {
             Ok(())
         }
     }
-    #[tokio::test]
-    async fn outage_retries_the_same_sample_without_changing_capture_time() {
-        let mut sink = RecoveringSink {
-            failures: 2,
-            seen: vec![],
-        };
-        let batch = WriteBatch::Telemetry(vec![TelemetryRow {
-            captured_at_ms: 1234,
-            request_id: 42,
-            device_id: "can://test:ch0".into(),
-            sensor_id: 0,
-            axis: "x".into(),
-            alarm_bit: false,
-            t_sec: 0.25,
-            value: 17.0,
-        }]);
-        let mut failures = 0;
-        retry_write(&mut sink, &batch, Duration::from_millis(1), |_| {
-            failures += 1
-        })
-        .await;
-        assert_eq!(failures, 2);
-        assert_eq!(sink.seen, vec![(1234, 42); 3]);
+    #[test]
+    fn outage_retries_the_same_sample_without_changing_capture_time() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut sink = RecoveringSink {
+                    failures: 2,
+                    seen: vec![],
+                };
+                let batch = WriteBatch::Telemetry(vec![TelemetryRow {
+                    captured_at_ms: 1234,
+                    request_id: 42,
+                    device_id: "can://test:ch0".into(),
+                    sensor_id: 0,
+                    axis: "x".into(),
+                    alarm_bit: false,
+                    t_sec: 0.25,
+                    value: 17.0,
+                }]);
+                let mut failures = 0;
+                retry_write(&mut sink, &batch, Duration::from_millis(1), |_| {
+                    failures += 1
+                })
+                .await;
+                assert_eq!(failures, 2);
+                assert_eq!(sink.seen, vec![(1234, 42); 3]);
+            });
     }
 }

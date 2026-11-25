@@ -6,7 +6,8 @@ use demo2::db::writer::{DbCmd, TelemetryRow};
 use demo2::domain::telemetry::axis_name;
 use demo2::feed::{TelemetryMsg, UiFeedMsg, encode_feed_msg};
 use demo2::ingress::can::{
-    CanSignalWatchdogConfig, CanSignalWatchdogTarget, SentFilterConfig, run_can_ingress,
+    CanCommand, CanSignalWatchdogConfig, CanSignalWatchdogTarget, SentFilterConfig,
+    enqueue_can_command, run_can_ingress,
 };
 use demo2::ingress::serial::{
     SerialIngressMode, parse_serial_mode, publish_status, run_auto_serial_ingress,
@@ -98,6 +99,9 @@ fn telemetry_msg_from_sample(
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ControlCmd {
+    CanCommand {
+        command: CanCommand,
+    },
     SetCanAlarmThresholds {
         high: [Option<f64>; 3],
         low: [Option<f64>; 3],
@@ -193,7 +197,7 @@ async fn persist_batch(
     delay: Duration,
 ) {
     retry_write(sink, batch, delay, |err| {
-        stats.db_connected.store(false, Ordering::Relaxed);
+          stats.db_connected.store(false, Ordering::Relaxed);
         record_db_write_error(stats, "persistence_retry", err);
     })
     .await;
@@ -253,6 +257,13 @@ async fn serve_ui_client(
     stats: Arc<CollectorStats>,
     bus: EventBus,
 ) {
+    // Telemetry is latency-sensitive. Do not let a tiny length prefix leave
+    // the payload waiting for Nagle/delayed ACK; send one complete wire frame.
+    if let Err(error) = socket.set_nodelay(true) {
+        warn!(%error, "cannot configure low-latency UI feed");
+        return;
+    }
+    let mut wire_frame = Vec::new();
     stats.ui_clients.fetch_add(1, Ordering::Relaxed);
     // Initial repair follows the same ordered stream as pending transitions.
     bus.publish_alarm_snapshot();
@@ -272,10 +283,10 @@ async fn serve_ui_client(
             stats.ui_drop.fetch_add(1, Ordering::Relaxed);
             continue;
         };
-        if socket.write_all(&len.to_be_bytes()).await.is_err() {
-            break;
-        }
-        if socket.write_all(&line).await.is_err() {
+        wire_frame.clear();
+        wire_frame.extend_from_slice(&len.to_be_bytes());
+        wire_frame.extend_from_slice(&line);
+        if socket.write_all(&wire_frame).await.is_err() {
             break;
         }
     }
@@ -482,6 +493,9 @@ async fn handle_control_client(
     );
     let cmd = serde_json::from_str::<ControlCmd>(line.trim())?;
     match cmd {
+        ControlCmd::CanCommand { command } => {
+            enqueue_can_command(command).map_err(anyhow::Error::msg)?;
+        }
         ControlCmd::SetCanAlarmThresholds { high, low } => {
             alarm_service
                 .set_can_axis_thresholds(high, low)
@@ -988,6 +1002,55 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "measures localhost UI feed latency; timing depends on the host"]
+    async fn ui_feed_latency_probe() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (server, _) = listener.accept().await.unwrap();
+            let (tx, rx) = broadcast::channel(256);
+            let task = tokio::spawn(serve_ui_client(
+                server,
+                rx,
+                Arc::default(),
+                EventBus::new(8),
+            ));
+            let origin = std::time::Instant::now();
+            let producer = tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_millis(16));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                for _ in 0..120 {
+                    tick.tick().await;
+                    let msg = UiFeedMsg::Status(origin.elapsed().as_nanos().to_string());
+                    tx.send(encode_feed_msg(&msg).unwrap()).unwrap();
+                }
+            });
+            let mut delays = Vec::new();
+            for _ in 0..120 {
+                let UiFeedMsg::Status(sent) = read_ui_message(&mut client).await else {
+                    panic!("unexpected message")
+                };
+                delays.push(
+                    (origin.elapsed().as_nanos() - sent.parse::<u128>().unwrap()) as f64
+                        / 1_000_000.0,
+                );
+            }
+            delays.sort_by(f64::total_cmp);
+            eprintln!(
+                "UI feed latency (120 frames): p50={:.3}ms p95={:.3}ms max={:.3}ms",
+                delays[60], delays[114], delays[119]
+            );
+            producer.await.unwrap();
+            task.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     async fn socket_delivers_alarm_history_before_snapshot_despite_delayed_forwarding() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let raw = EventBus::new(32);
@@ -1060,6 +1123,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     async fn idle_alarm_snapshots_do_not_count_as_drops_and_new_clients_receive_state() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let bus = EventBus::new(32);
@@ -1105,6 +1169,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     async fn connected_socket_still_counts_real_queue_overflow() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let bus = EventBus::new(8);
@@ -1123,22 +1188,62 @@ mod tests {
         }).await.unwrap();
     }
 
-    #[tokio::test]
-    async fn ui_forwarder_without_subscribers_does_not_report_data_loss() {
-        let bus = EventBus::new(16);
-        let (ui_tx, _) = broadcast::channel(4);
-        let stats = Arc::new(CollectorStats::default());
-        let worker = tokio::spawn(run_ui_forwarder(bus.subscribe(), ui_tx, stats.clone()));
-        bus.publish(AppEvent::System("collector running without UI".into()));
-        drop(bus);
-        tokio::time::timeout(Duration::from_secs(2), worker)
-            .await
+    #[test]
+    fn ui_forwarder_without_subscribers_does_not_report_data_loss() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
             .unwrap()
-            .unwrap();
-        assert_eq!(stats.ui_drop.load(Ordering::Relaxed), 0);
+            .block_on(async {
+                let bus = EventBus::new(16);
+                let (ui_tx, _) = broadcast::channel(4);
+                let stats = Arc::new(CollectorStats::default());
+                let worker = tokio::spawn(run_ui_forwarder(bus.subscribe(), ui_tx, stats.clone()));
+                bus.publish(AppEvent::System("collector running without UI".into()));
+                drop(bus);
+                tokio::time::timeout(Duration::from_secs(2), worker)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stats.ui_drop.load(Ordering::Relaxed), 0);
+            });
     }
 
     #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
+    async fn control_socket_routes_can_commands_and_reports_unavailable_hardware() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bus = EventBus::new(4);
+        let server = tokio::spawn(run_control_server(
+            listener,
+            AlarmService::new(bus.clone()),
+            bus,
+        ));
+        for command in [CanCommand::Start, CanCommand::Stop, CanCommand::SelfTest] {
+            let mut socket = TcpStream::connect(addr).await.unwrap();
+            let request = serde_json::json!({"type": "can_command", "command": command});
+            socket
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut reply = String::new();
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                BufReader::new(socket).read_line(&mut reply),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let response: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(response["ok"], false);
+            assert_eq!(response["error"], "collector CAN channel not ready");
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     async fn control_endpoint_applies_can_thresholds_and_rejects_invalid_changes() {
         let bus = EventBus::new(16);
         let service = AlarmService::new(bus.clone());
@@ -1177,6 +1282,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     async fn oversized_control_request_is_rejected_without_waiting_for_newline() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

@@ -383,7 +383,7 @@ impl UiClientApp {
         self.send_control_command(payload)
     }
 
-    fn send_control_command(&self, payload: serde_json::Value) -> Result<(), String> {
+    pub(crate) fn send_control_command(&self, payload: serde_json::Value) -> Result<(), String> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -438,6 +438,7 @@ mod control_tests {
     use tokio::net::TcpListener;
 
     #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     async fn control_timeout_includes_waiting_for_a_reply() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
@@ -479,6 +480,7 @@ mod control_tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     async fn control_accepts_fragmented_success_and_reports_rejection() {
         response_result(b"{\"ok\":true}\n".to_vec()).await.unwrap();
         assert!(
@@ -490,6 +492,7 @@ mod control_tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(miri, ignore = "requires Windows socket I/O unsupported by Miri")]
     async fn control_rejects_unterminated_and_oversized_responses() {
         assert!(response_result(b"{\"ok\":true}".to_vec()).await.is_err());
         assert!(response_result(vec![b' '; 8193]).await.is_err());
